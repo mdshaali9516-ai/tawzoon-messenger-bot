@@ -16,7 +16,7 @@ simple English.
 | 🛍️ Prices | Points to the website, never invents a price |
 | 💵 Cash on delivery | Says yes — pay when the product arrives |
 | 🚚 Delivery | All across Bangladesh; charge depends on the address |
-| 🤝 Resellers | 10 resellers, free to join — sign up on the TawZoon app, never a form link |
+| 🤝 Resellers | Free to join — sign up on the TawZoon app, never a form link |
 | 🆘 Help / problems | Hands the chat to Sha Ali and gives 01722-439516 |
 | 🔁 Failover chain | 5 levels, one after another (see below) |
 

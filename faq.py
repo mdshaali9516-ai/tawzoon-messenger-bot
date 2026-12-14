@@ -66,8 +66,9 @@ _INTENT_KEYWORDS = [
         "কিনতে চাই", "kinte chai", "অর্ডার করতে চাই", "order korte chai",
         "এই প্রোডাক্টটা চাই", "product ta nibo",
     ]),
+    ("marketing", ["marketing kivabe","মার্কেটিং কিভাবে","post korbo kothay","share korbo kivabe","group e post","কোন গ্রুপে","sell kivabe korbo","বিক্রি করবো কিভাবে","customer pabo kivabe","order pabo kivabe"]),
     ("app_help", [
-        "অ্যাপে বুঝতেছি না", "app e bujhtesi na", "ড্যাশবোর্ড", "dashboard",
+        "অ্যাপে বুঝতেছি না", "app e bujhtesi na", "app e bujhi na", "guide video", "গাইড ভিডিও", "ড্যাশবোর্ড", "dashboard",
         "কোর্স", "courses", "প্রোফাইল আইকন", "profile icon",
         "ভিডিও কোথায়", "video kothay", "অ্যাপের ভিতরে", "app er vitore",
     ]),
@@ -124,7 +125,7 @@ _INTENT_KEYWORDS = [
         "লিংক দেন", "link din", "লিংক দিন", "link", "লিংক",
         "শুরু করতে চাই", "shuru korte chai",
     ]),
-    ("thanks", ["thank you","thanks","ধন্যবাদ","dhonnobad","শুকরিয়া"]),
+    ("thanks", ["ok","hmm","acha","আচ্ছা","thank you","thanks","ধন্যবাদ","dhonnobad","শুকরিয়া"]),
     ("smalltalk", [
         "কেমন আছেন", "kemon achen", "kemon asen", "kamon asen", "kamon achen", "কেমন আছো", "kemon acho",
         "how are you","how r you","ki koren","কি করেন","ki korcho", "কি খবর", "ki khobor", "ভালো আছেন", "bhalo achen",
@@ -267,6 +268,12 @@ _REPLIES = {
         "অবশ্যই স্যার। 😊 এই নাম্বারে যোগাযোগ করুন: " + WHATSAPP +
         " — ওনাদের সাথে কথা বললেই আপনার প্রোডাক্টটা দ্রুত ডেলিভারি "
         "হয়ে যাবে, ইনশাআল্লাহ।"
+    ),
+    "marketing": (
+        "অ্যাপের ভিতরে ড্যাশবোর্ড → মার্কেটিং অংশে যান, আর কোর্সেসের "
+        "প্রোডাক্ট শেয়ার ভিডিওটা দেখুন। প্রোডাক্টের ছবি/লিংক নিজের "
+        "Facebook প্রোফাইল আর পরিচিতদের কাছে শেয়ার করুন — কেউ অর্ডার "
+        "করলে কমিশন আপনার। কোনো জায়গায় আটকালে স্ক্রিনশট পাঠাবেন।"
     ),
     "app_help": (
         "সমস্যা নাই, সহজ করে বলছি। 😊 অ্যাপের উপরে ডান পাশে আপনার "

@@ -123,7 +123,7 @@ _INTENT_KEYWORDS = [
         "কিনতে চাই", "kinte chai", "order", "অর্ডার",
     ]),
     ("kaj_reseller", [
-        "kaj korte chai", "কাজ করতে চাই", "kaj chai", "কাজ চাই",
+        "kaj korte chai","i want to work","want to work","i want work","work korte","kaj korbo","কাজ করবো", "কাজ করতে চাই", "kaj chai", "কাজ চাই",
         "reseller", "রিসেলার", "reselling", "রিসেলিং", "riselin",
         "আয় করতে", "income", "ইনকাম", "interested", "আগ্রহী",
         "কাজটা কি", "kajta ki", "কি কাজ", "ki kaj", "link dan",
@@ -131,8 +131,8 @@ _INTENT_KEYWORDS = [
         "শুরু করতে চাই", "shuru korte chai",
     ]),
     ("smalltalk", [
-        "কেমন আছেন", "kemon achen", "kemon asen", "কেমন আছো", "kemon acho",
-        "how are you", "কি খবর", "ki khobor", "ভালো আছেন", "bhalo achen",
+        "কেমন আছেন", "kemon achen", "kemon asen", "kamon asen", "kamon achen", "কেমন আছো", "kemon acho",
+        "how are you","how r you","ki koren","কি করেন","ki korcho", "কি খবর", "ki khobor", "ভালো আছেন", "bhalo achen",
         "আপনার নাম কি", "apnar nam ki", "কে আপনি", "ke apni", "ধন্যবাদ",
         "dhonnobad", "thank", "শুভ সকাল", "শুভ রাত্রি", "good morning",
         "good night", "আল্লাহ হাফেজ", "allah hafez", "bye", "বিদায়",

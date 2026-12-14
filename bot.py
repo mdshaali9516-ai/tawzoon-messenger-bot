@@ -177,7 +177,7 @@ def build_reply(text, image_url=None, customer_name=""):
     intent = detect_intent(text, has_image=bool(image_url))
 
     # Screenshot or unknown: let the AI look at it / work it out.
-    if intent in ("screenshot", "unknown", "smalltalk", "greeting"):
+    if intent in ("screenshot", "unknown"):
         reply, provider = get_ai_reply(text, image_url=image_url, customer_name=customer_name)
         if reply:
             print(f"Answered by {provider} (intent={intent}).")

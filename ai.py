@@ -204,7 +204,7 @@ def _ask_gemini(api_key, model, message, image_url=None):
                 "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": {"temperature": 0.4, "maxOutputTokens": 400},
             },
-            timeout=25,
+            timeout=8,
         )
     except requests.RequestException as error:
         print(f"Gemini failed: {error}")
@@ -242,7 +242,7 @@ def _ask_openai_compatible(api_key, base_url, model, name, message, image_url=No
                 "temperature": 0.4,
                 "max_tokens": 400,
             },
-            timeout=25,
+            timeout=8,
         )
     except requests.RequestException as error:
         print(f"{name} failed: {error}")
@@ -262,7 +262,7 @@ def get_ai_reply(message, image_url=None, customer_name=""):
     Returns (reply, provider_name), or (None, None) if no slot
     is configured or all fail / give an unsafe reply.
     """
-    for name, kind, key, base_url, model in provider_slots():
+    for name, kind, key, base_url, model in provider_slots()[:4]:
         if kind == "gemini":
             reply = _ask_gemini(key, model, (f"Customer name: {customer_name}. Address them respectfully as স্যার or ম্যাম according to the name (female name = ম্যাম, male name = স্যার). Customer message: "+message) if customer_name else message, image_url)
         else:

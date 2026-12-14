@@ -192,7 +192,8 @@ def customer_name(sender_id):
     except Exception: pass
     return ""
 def add_respect(reply, name):
-    if not name or "স্যার" in reply or "ম্যাম" in reply: return reply
+    if not name: return reply
+    reply=re.sub(r"^(হ্যালো|আসসালামু আলাইকুম|ওয়ালাইকুম আসসালাম)[^!।,]*[!।,]\s*","",reply)
     title = "ম্যাম" if any(h in name.lower() for h in FEMALE_HINTS) else "স্যার"
     first = name
     return f"{first} {title}, " + reply[0].lower() + reply[1:] if reply else reply

@@ -260,7 +260,7 @@ def _ask_openai_compatible(api_key, base_url, model, name, message, image_url=No
 def get_ai_reply(message, image_url=None, customer_name=""):
     """Ask first 3 AI slots in parallel, take fastest good reply."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
-    msg = (f"Customer exact profile name: {customer_name}. Use ONLY this name, never change/invent. Address them respectfully as স্যার or ম্যাম according to the name (female name = ম্যাম, male name = স্যার). Customer message: "+message) if customer_name else message
+    msg = (f"Customer exact profile name: {customer_name}. Use ONLY this name, never change/invent, same script letters. Address them respectfully as স্যার or ম্যাম according to the name (female name = ম্যাম, male name = স্যার). Customer message: "+message) if customer_name else message
     slots = provider_slots()[:3]
     if not slots:
         return None, None

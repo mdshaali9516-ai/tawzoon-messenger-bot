@@ -199,6 +199,7 @@ def add_respect(reply, name):
     sents=re.split(r"(?<=[।!?])\s+",body)
     body=" ".join(sents[:2]).strip()
     reply=body+(("\n\nপ্রথমে অ্যাপটা"+parts[1]) if len(parts)>1 else "")
+    reply=re.sub(r"^[\s,।!]+","",reply)
     return f"হ্যালো {title}, " + reply
 
 def build_reply(text, image_url=None, customer_name=""):

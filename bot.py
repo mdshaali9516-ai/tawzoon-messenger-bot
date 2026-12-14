@@ -153,7 +153,7 @@ def handle_event(event):
     name = customer_name(sender_id)
     reply = build_reply(text, image_url=image_url, customer_name=name)
     if detect_intent(text, has_image=bool(image_url)) in ("unknown","screenshot"):
-        import re as _r2; reply=_r2.sub(r"https?://\S+","",reply).strip()
+        import re as _r2; reply=_r2.sub(r"\s*(এখানে|লিংক)?:?\s*$","।",_r2.sub(r"https?://\S+","",reply).strip())
     if "tawzoon.ai.studio/download" in reply:
         if sender_id in LINKS_SENT and not any(k in text.lower() for k in ("link","লিংক","den","দেন","দিন")):
             import re as _re

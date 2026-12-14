@@ -183,7 +183,7 @@ def handle_event(event):
         print("Human requested — bot paused for this chat.")
 
 
-FEMALE_HINTS = ("fatema","ayesha","rahima","nasrin","sharmin","sumaiya","sadia","priya","rina","mina","akhi","achin","pakhi","mim","tania","farhana","shirin","ruma","nipa","sultana","begum","khatun","akter","islam raisa","hafsa","maliha","sanjida","nova","khushi","hadia","afrina","taskiya","mostofa srabon")
+FEMALE_HINTS = ("fatema","ayesha","rahima","nasrin","sharmin","sumaiya","sadia","priya","rina","mina","akhi","achin","pakhi","mim","tania","farhana","shirin","ruma","nipa","sultana","begum","khatun","akter","islam raisa","hafsa","maliha","sanjida","nova","khushi","hadia","afrina","taskiya","mostofa srabon","alisa","rahman")
 def customer_name(sender_id):
     try:
         r = requests.get(f"https://graph.facebook.com/v21.0/{sender_id}", params={"fields":"first_name,last_name","access_token":PAGE_ACCESS_TOKEN}, timeout=8)
@@ -195,8 +195,7 @@ def add_respect(reply, name):
     if not name: return reply
     reply=re.sub(r"^(হ্যালো|আসসালামু আলাইকুম|ওয়ালাইকুম আসসালাম)[^!।,]*[!।,]\s*","",reply)
     title = "ম্যাম" if any(h in name.lower() for h in FEMALE_HINTS) else "স্যার"
-    first = name
-    return f"{first} {title}, " + reply[0].lower() + reply[1:] if reply else reply
+    return f"হ্যালো {title}, " + reply[0].lower() + reply[1:] if reply else reply
 
 def build_reply(text, image_url=None, customer_name=""):
     """Understand first, then reply. Always returns Bangla text."""

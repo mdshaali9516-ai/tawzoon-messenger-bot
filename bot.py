@@ -189,7 +189,7 @@ def add_respect(reply, name):
     reply=re.sub(r"আসসালামু আলাইকুম[!।,]?\s*","",reply)
     reply=re.sub(r"ওয়ালাইকুম আসসালাম[!।,]?\s*","",reply)
     reply=re.sub(r"^(হ্যালো\s*)?(স্যার|ম্যাম)[!।,]?\s*","",reply.strip())
-    reply=re.sub(r"[\u0980-\u09FF]+\s+(স্যার|ম্যাম)","",reply)
+    reply=re.sub(r"([\u0980-\u09FF]+\s+){1,2}(স্যার|ম্যাম)","",reply)
     reply=re.sub(r"\s+স্যার(?=[।!?,])","",reply)
     title = "ম্যাম" if any(h in (name or "").lower() for h in FEMALE_HINTS) else "স্যার"
     # short: keep first 2 sentences before link block

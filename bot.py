@@ -198,7 +198,7 @@ def customer_name(sender_id):
     except Exception: pass
     return ""
 def add_respect(reply, name):
-    reply=re.sub(r"আসসালামু আলাইকুম[!।,]?\s*","",reply)
+    reply=re.sub(r"শাহ আলী,?\s*","",reply); reply=re.sub(r"Ша Али!?\s*","",reply); reply=re.sub(r"আসসালাম[ুุ] আলাইকুম[!।,]?\s*","",reply)
     reply=re.sub(r"ওয়ালাইকুম আসসালাম[!।,]?\s*","",reply)
     reply=re.sub(r"^(হ্যালো\s*)?(স্যার|ম্যাম)[!।,]?\s*","",reply.strip())
     reply=re.sub(r"([\u0980-\u09FF]+\s+){1,2}(স্যার|ম্যাম)","",reply)

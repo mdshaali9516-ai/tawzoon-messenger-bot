@@ -136,7 +136,7 @@ def handle_event(event):
         # Owner/Page replied manually -> pause bot in that chat
         rid = event.get("recipient", {}).get("id")
         if rid and rid != PAGE_ID:
-            HUMAN_PAUSED[rid]=_time.time()+300; print("Owner took over chat — bot paused there.")
+            HUMAN_PAUSED[rid]=_time.time()+60; print("Owner took over chat — bot paused there.")
         return
     sender_id = event.get("sender", {}).get("id")
     if not sender_id or sender_id == PAGE_ID:
@@ -177,7 +177,7 @@ def handle_event(event):
     reply = add_respect(reply, name)
     send_message(sender_id, reply)
     if detect_intent(text, has_image=bool(image_url)) == "human_handoff":
-        HUMAN_PAUSED[sender_id]=_time.time()+300
+        HUMAN_PAUSED[sender_id]=_time.time()+60
         print("Human requested — bot paused for this chat.")
 
 

@@ -171,6 +171,15 @@ def handle_event(event):
     if _intent in ("unknown","screenshot"):
         import re as _r2; reply=_r2.sub(r"\s*(এখানে|লিংক)?:?\s*$","।",_r2.sub(r"https?://\S+","",reply).strip())
     if "tawzoon.ai.studio/download" in reply: LINKS_SENT.add(sender_id)
+    _low=text.lower()
+    if "pai nai" in _low or "পাই নাই" in text:
+        reply="দুঃখিত, আবার পাঠিয়ে দিচ্ছি।\n\n"+LINKS_BLOCK
+    elif "product kinbo" in _low or "প্রোডাক্ট কিনব" in text:
+        reply="আপনি কোন প্রোডাক্টটা নিতে চান বলুন। স্যার, এই নাম্বারে কথা বলুন, আপনার প্রোডাক্টটা দ্রুত ডেলিভারি হয়ে যাবে: 01337176925"
+    elif "malik" in _low or "মালিক কে" in text:
+        reply="TawZoon অ্যাপের মালিক শাহ আলী।"
+    elif "assalamu" in _low or "আসসালামু" in text:
+        reply="ওয়ালাইকুমুস সালাম। কেমন আছেন? TawZoon নিয়ে কি জানতে চান?"
     reply = add_respect(reply, name)
     send_message(sender_id, reply)
     if detect_intent(text, has_image=bool(image_url)) == "human_handoff":
@@ -199,6 +208,7 @@ def add_respect(reply, name):
     sents=re.split(r"(?<=[।!?])\s+",body)
     body=" ".join(sents[:2]).strip()
     reply=body+(("\n\nপ্রথমে অ্যাপটা"+parts[1]) if len(parts)>1 else "")
+    reply=re.sub(r",\s*([?!।])",r"\1",reply); reply=re.sub(r"\s+([?!।])",r"\1",reply)
     reply=re.sub(r"^[\s,।!]+","",reply)
     return f"হ্যালো {title}, " + reply
 

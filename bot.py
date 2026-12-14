@@ -153,7 +153,7 @@ def handle_event(event):
     name = customer_name(sender_id)
     reply = build_reply(text, image_url=image_url, customer_name=name)
     if "tawzoon.ai.studio/download" in reply:
-        if sender_id in LINKS_SENT:
+        if sender_id in LINKS_SENT and not any(k in text.lower() for k in ("link","লিংক","den","দেন","দিন")):
             import re as _re
             reply = _re.sub(r"প্রথমে অ্যাপটা.*?ভিডিওটা দেখুন:\s*\S+", "আগে যে লিংকগুলো দিয়েছি, ওগুলো দিয়েই শুরু করুন।", reply, flags=_re.S)
             reply = _re.sub(r"https?://\S+", "", reply).strip()

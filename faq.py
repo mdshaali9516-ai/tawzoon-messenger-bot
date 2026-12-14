@@ -29,9 +29,9 @@ WHATSAPP = "01337176925"  # emergency only
 # minus the hashtags (he said those went by mistake).
 LINKS_BLOCK = (
     "প্রথমে অ্যাপটা ডাউনলোড করুন:\n"
-    f"{DOWNLOAD_LINK}\n"
+    f"{DOWNLOAD_LINK}\n\n"
     "তারপর এখানে অ্যাকাউন্ট তৈরি করুন:\n"
-    f"{REGISTER_LINK}\n"
+    f"{REGISTER_LINK}\n\n"
     "না বুঝলে এই ছোট ভিডিওটা দেখুন:\n"
     f"{GUIDE_LINK}"
 )

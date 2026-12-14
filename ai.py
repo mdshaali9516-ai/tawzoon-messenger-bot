@@ -204,7 +204,7 @@ def _ask_gemini(api_key, model, message, image_url=None):
                 "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": {"temperature": 0.4, "maxOutputTokens": 400},
             },
-            timeout=8,
+            timeout=6,
         )
     except requests.RequestException as error:
         print(f"Gemini failed: {error}")
@@ -242,7 +242,7 @@ def _ask_openai_compatible(api_key, base_url, model, name, message, image_url=No
                 "temperature": 0.4,
                 "max_tokens": 400,
             },
-            timeout=8,
+            timeout=6,
         )
     except requests.RequestException as error:
         print(f"{name} failed: {error}")
@@ -257,19 +257,23 @@ def _ask_openai_compatible(api_key, base_url, model, name, message, image_url=No
 
 
 def get_ai_reply(message, image_url=None, customer_name=""):
-    """Try every configured AI slot in order.
-
-    Returns (reply, provider_name), or (None, None) if no slot
-    is configured or all fail / give an unsafe reply.
-    """
-    for name, kind, key, base_url, model in provider_slots()[:4]:
-        if kind == "gemini":
-            reply = _ask_gemini(key, model, (f"Customer name: {customer_name}. Address them respectfully as স্যার or ম্যাম according to the name (female name = ম্যাম, male name = স্যার). Customer message: "+message) if customer_name else message, image_url)
-        else:
-            reply = _ask_openai_compatible(key, base_url, model, name,
-                                           (f"Customer name: {customer_name}. Address them as স্যার or ম্যাম by name. Message: "+message) if customer_name else message, image_url)
-        if reply and validate_reply(reply):
-            return reply, name
-        if reply:
-            print(f"{name} reply rejected by guardrails, trying next slot.")
+    """Ask first 3 AI slots in parallel, take fastest good reply."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    msg = (f"Customer name: {customer_name}. Address them respectfully as স্যার or ম্যাম according to the name (female name = ম্যাম, male name = স্যার). Customer message: "+message) if customer_name else message
+    slots = provider_slots()[:3]
+    if not slots:
+        return None, None
+    def ask(slot):
+        name, kind, key, base_url, model = slot
+        r = _ask_gemini(key, model, msg, image_url) if kind=="gemini" else _ask_openai_compatible(key, base_url, model, name, msg, image_url)
+        return name, r
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        futs=[ex.submit(ask,s) for s in slots]
+        for fut in as_completed(futs, timeout=20):
+            try:
+                name, reply = fut.result()
+            except Exception:
+                continue
+            if reply and validate_reply(reply):
+                return reply, name
     return None, None

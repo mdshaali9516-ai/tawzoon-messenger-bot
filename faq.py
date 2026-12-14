@@ -121,7 +121,7 @@ _INTENT_KEYWORDS = [
         "কিনতে চাই", "kinte chai", "order", "অর্ডার",
     ]),
     ("kaj_reseller", [
-        "kaj korte chai","i want to work","want to work","i want work","work korte","kaj korbo","কাজ করবো", "কাজ করতে চাই", "kaj chai", "কাজ চাই",
+        "kaj korte chai","kaj korte cai","kaj korte. cai","korte cai","kaj cai","i want to work","want to work","i want work","work korte","kaj korbo","কাজ করবো", "কাজ করতে চাই", "kaj chai", "কাজ চাই",
         "reseller", "রিসেলার", "reselling", "রিসেলিং", "riselin",
         "আয় করতে", "income", "ইনকাম", "interested", "আগ্রহী",
         "কাজটা কি", "kajta ki", "কি কাজ", "ki kaj", "link dan",

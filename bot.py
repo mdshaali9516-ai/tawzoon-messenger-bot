@@ -136,7 +136,8 @@ def handle_event(event):
         # Owner/Page replied manually -> pause bot in that chat
         rid = event.get("recipient", {}).get("id")
         if rid and rid != PAGE_ID:
-            HUMAN_PAUSED[rid]=_time.time()+60; print("Owner took over chat — bot paused there.")
+            HUMAN_PAUSED[rid]=_time.time()+300 if "bot off" not in (message.get("text") or "").lower() else _time.time()+86400
+            if "bot on" in (message.get("text") or "").lower(): HUMAN_PAUSED.pop(rid,None); print("Owner took over chat — bot paused there.")
         return
     sender_id = event.get("sender", {}).get("id")
     if not sender_id or sender_id == PAGE_ID:
@@ -177,11 +178,11 @@ def handle_event(event):
     reply = add_respect(reply, name)
     send_message(sender_id, reply)
     if detect_intent(text, has_image=bool(image_url)) == "human_handoff":
-        HUMAN_PAUSED[sender_id]=_time.time()+60
+        HUMAN_PAUSED[sender_id]=_time.time()+300
         print("Human requested — bot paused for this chat.")
 
 
-FEMALE_HINTS = ("fatema","ayesha","rahima","nasrin","sharmin","sumaiya","sadia","priya","rina","mina","akhi","mim","tania","farhana","shirin","ruma","nipa","sultana","begum","khatun","akter","islam raisa","hafsa","maliha","sanjida","nova","khushi","hadia","afrina","taskiya","mostofa srabon")
+FEMALE_HINTS = ("fatema","ayesha","rahima","nasrin","sharmin","sumaiya","sadia","priya","rina","mina","akhi","achin","pakhi","mim","tania","farhana","shirin","ruma","nipa","sultana","begum","khatun","akter","islam raisa","hafsa","maliha","sanjida","nova","khushi","hadia","afrina","taskiya","mostofa srabon")
 def customer_name(sender_id):
     try:
         r = requests.get(f"https://graph.facebook.com/v21.0/{sender_id}", params={"fields":"first_name,last_name","access_token":PAGE_ACCESS_TOKEN}, timeout=8)

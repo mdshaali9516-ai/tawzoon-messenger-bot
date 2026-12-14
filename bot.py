@@ -58,6 +58,7 @@ SEEN_MESSAGE_IDS = deque(maxlen=500)
 # Customers who asked for a human: bot stops replying to them
 # so Sha Ali / support team can take over that chat.
 HUMAN_PAUSED = set()
+LINKS_SENT = set()
 
 
 def already_seen(mid):
@@ -151,6 +152,13 @@ def handle_event(event):
     send_typing(sender_id)
     name = customer_name(sender_id)
     reply = build_reply(text, image_url=image_url, customer_name=name)
+    if "tawzoon.ai.studio/download" in reply:
+        if sender_id in LINKS_SENT:
+            import re as _re
+            reply = _re.sub(r"প্রথমে অ্যাপটা.*?ভিডিওটা দেখুন:\s*\S+", "আগে যে লিংকগুলো দিয়েছি, ওগুলো দিয়েই শুরু করুন।", reply, flags=_re.S)
+            reply = _re.sub(r"https?://\S+", "", reply).strip()
+        else:
+            LINKS_SENT.add(sender_id)
     reply = add_respect(reply, name)
     send_message(sender_id, reply)
     if detect_intent(text, has_image=bool(image_url)) == "human_handoff":

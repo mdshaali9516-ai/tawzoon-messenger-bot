@@ -128,6 +128,7 @@ _INTENT_KEYWORDS = [
         "লিংক দেন", "link din", "লিংক দিন", "link", "লিংক",
         "শুরু করতে চাই", "shuru korte chai",
     ]),
+    ("who_are_you", ["tumi ki ai","আপনি কি ai","তুমি কি ai","robot naki","মানুষ নাকি","bot naki"]),
     ("thanks", ["ok","hmm","acha","আচ্ছা","thank you","thanks","ধন্যবাদ","dhonnobad","শুকরিয়া"]),
     ("smalltalk", [
         "কেমন আছেন", "kemon achen", "kemon asen", "kamon asen", "kamon achen", "কেমন আছো", "kemon acho",
@@ -171,6 +172,7 @@ def detect_intent(text, has_image=False):
 #  REPLIES — human, warm, short. Links only where they help.
 # ------------------------------------------------------------
 _REPLIES = {
+    "who_are_you": "আমি TawZoon টিম থেকে বলছি, আপনাকে সাহায্য করার জন্যই আছি। 😊 বলুন, কি জানতে চাচ্ছেন?",
     "thanks": "আপনাকেও অনেক ধন্যবাদ। 😊 আর কিছু জানতে চাইলে বলবেন, আমি আছি।",
     "smalltalk": (
         "আমি ভালো আছি, আলহামদুলিল্লাহ। 😊 আপনি কেমন আছেন? "

@@ -278,3 +278,5 @@ def get_ai_reply(message, image_url=None, customer_name=""):
             if reply and validate_reply(reply):
                 return reply, name
     return None, None
+
+# Write TawZoon in English only, never তাওয়জুন. Short reply, no long pitch repeat.

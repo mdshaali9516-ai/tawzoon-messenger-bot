@@ -127,7 +127,9 @@ def provider_slots():
     # Gemini — up to 4 keys (different Gmail accounts = more quota)
     gemini_keys = [k.strip() for k in _env("GEMINI_API_KEYS").split(",") if k.strip()]
     for name in ("GEMINI_API_KEY", "GEMINI_API_KEY_2",
-                 "GEMINI_API_KEY_3", "GEMINI_API_KEY_4"):
+                 "GEMINI_API_KEY_3", "GEMINI_API_KEY_4",
+                 "GEMINI_API_KEY_5", "GEMINI_API_KEY_6",
+                 "GEMINI_API_KEY_7"):
         if _env(name):
             gemini_keys.append(_env(name))
     gemini_model = _env("GEMINI_MODEL", "gemini-2.0-flash")

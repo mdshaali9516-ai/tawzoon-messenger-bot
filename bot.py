@@ -169,13 +169,7 @@ def handle_event(event):
         reply=re.sub(r"https?://\S+","",reply).strip()+"\n\n"+LINKS_BLOCK; LINKS_SENT.add(sender_id)
     if _intent in ("unknown","screenshot"):
         import re as _r2; reply=_r2.sub(r"\s*(এখানে|লিংক)?:?\s*$","।",_r2.sub(r"https?://\S+","",reply).strip())
-    if "tawzoon.ai.studio/download" in reply:
-        if sender_id in LINKS_SENT and not any(k in text.lower() for k in ("link","লিংক","den","দেন","দিন")):
-            import re as _re
-            reply = _re.sub(r"প্রথমে অ্যাপটা.*?ভিডিওটা দেখুন:\s*\S+", "আগে যে লিংকগুলো দিয়েছি, ওগুলো দিয়েই শুরু করুন। আপনি চাইলে আবার আমি আপনাকে লিংক পাঠিয়ে দিতে পারি।", reply, flags=_re.S)
-            reply = _re.sub(r"https?://\S+", "", reply).strip()
-        else:
-            LINKS_SENT.add(sender_id)
+    if "tawzoon.ai.studio/download" in reply: LINKS_SENT.add(sender_id)
     reply = add_respect(reply, name)
     send_message(sender_id, reply)
     if detect_intent(text, has_image=bool(image_url)) == "human_handoff":
@@ -192,10 +186,17 @@ def customer_name(sender_id):
     except Exception: pass
     return ""
 def add_respect(reply, name):
-    if not name: return reply
-    reply=re.sub(r"^(হ্যালো|আসসালামু আলাইকুম|ওয়ালাইকুম আসসালাম)[^!।,]*[!।,]\s*","",reply)
-    title = "ম্যাম" if any(h in name.lower() for h in FEMALE_HINTS) else "স্যার"
-    return f"হ্যালো {title}, " + reply[0].lower() + reply[1:] if reply else reply
+    reply=re.sub(r"আসসালামু আলাইকুম[!।,]?\s*","",reply)
+    reply=re.sub(r"ওয়ালাইকুম আসসালাম[!।,]?\s*","",reply)
+    reply=re.sub(r"^(হ্যালো\s*)?(স্যার|ম্যাম)[!।,]?\s*","",reply.strip())
+    title = "ম্যাম" if any(h in (name or "").lower() for h in FEMALE_HINTS) else "স্যার"
+    # short: keep first 2 sentences before link block
+    parts=reply.split("\n\nপ্রথমে অ্যাপটা")
+    body=parts[0].strip()
+    sents=re.split(r"(?<=[।!?])\s+",body)
+    body=" ".join(sents[:2]).strip()
+    reply=body+(("\n\nপ্রথমে অ্যাপটা"+parts[1]) if len(parts)>1 else "")
+    return f"হ্যালো {title}, " + reply
 
 def build_reply(text, image_url=None, customer_name=""):
     """Understand first, then reply. Always returns Bangla text."""

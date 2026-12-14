@@ -180,8 +180,8 @@ def handle_event(event):
         reply="TawZoon অ্যাপের মালিক শাহ আলী।"
     elif "moderator" in _low or "মডারেটর" in text:
         reply="আপাতত মডারেটর লাগতেছে না, তবে লাগলে অবশ্যই আপনাকে জানাবো। এখন রিসেলার হিসেবে কাজ করতে চাইলে এই ফর্মগুলো পূরণ করুন।\n\n"+LINKS_BLOCK
-    elif "assalamu" in _low or "আসসালামু" in text:
-        reply="ওয়ালাইকুমুস সালাম। কেমন আছেন? TawZoon নিয়ে কি জানতে চান?"
+    elif "assalamu" in _low or "salam" in _low or "আসসালামু" in text or "সালাম" in text:
+        reply="ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ। কেমন আছেন? TawZoon নিয়ে কি জানতে চান?"
     reply = add_respect(reply, name)
     send_message(sender_id, reply)
     if detect_intent(text, has_image=bool(image_url)) == "human_handoff":

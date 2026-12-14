@@ -193,7 +193,7 @@ def customer_name(sender_id):
 def add_respect(reply, name):
     if not name or "স্যার" in reply or "ম্যাম" in reply: return reply
     title = "ম্যাম" if any(h in name.lower() for h in FEMALE_HINTS) else "স্যার"
-    first = name.split()[0]
+    first = name
     return f"{first} {title}, " + reply[0].lower() + reply[1:] if reply else reply
 
 def build_reply(text, image_url=None, customer_name=""):

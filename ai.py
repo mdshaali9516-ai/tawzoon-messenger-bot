@@ -133,7 +133,7 @@ def provider_slots():
                  "GEMINI_API_KEY_7"):
         if _env(name):
             gemini_keys.append(_env(name))
-    gemini_model = _env("GEMINI_MODEL", "gemini-3.8-flash")
+    gemini_model = _env("GEMINI_MODEL", "gemini-flash-lite-latest")
     for i, key in enumerate(dict.fromkeys(gemini_keys), 1):
         slots.append((f"Gemini#{i}", "gemini", key, "", gemini_model))
 

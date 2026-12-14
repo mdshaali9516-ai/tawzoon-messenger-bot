@@ -67,7 +67,8 @@ Rules, every time:
 4. Context links: cannot download app -> download link. Does not understand registration -> registration link + guide video. Does not understand at all -> guide video link.
 5. Never invent prices, delivery charges/times, office/showroom address, or commission amounts. Never say a number of resellers. Never give any form link.
 6. Never mention AI, bot, robot, or that you are automated.
-7. No random or irrelevant text. Handle everything neatly. Never dump all information at once — only what that message needs.
+7. Always address customer respectfully as স্যার (male name) or ম্যাম (female name) using their name. Small talk like "আপনি কেমন আছেন" -> reply naturally "আমি ভালো আছি, আপনি কেমন আছেন স্যার/ম্যাম?" then gently ask how you can help. Understand every message like a human.
+8. No random or irrelevant text. Handle everything neatly. Never dump all information at once — only what that message needs.
 """
 
 BANGLA_LETTER = re.compile(r"[\u0980-\u09ff]")
@@ -132,12 +133,12 @@ def provider_slots():
                  "GEMINI_API_KEY_7"):
         if _env(name):
             gemini_keys.append(_env(name))
-    gemini_model = _env("GEMINI_MODEL", "gemini-2.0-flash")
+    gemini_model = _env("GEMINI_MODEL", "gemini-3.8-flash")
     for i, key in enumerate(dict.fromkeys(gemini_keys), 1):
         slots.append((f"Gemini#{i}", "gemini", key, "", gemini_model))
 
     # Groq — up to 2 keys
-    groq_model = _env("GROQ_MODEL", "llama-3.3-70b-versatile")
+    groq_model = _env("GROQ_MODEL", "llama-3.1-8b-instant")
     groq_url = _env("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
     for i, name in enumerate(("GROQ_API_KEY", "GROQ_API_KEY_2"), 1):
         if _env(name):
@@ -255,7 +256,7 @@ def _ask_openai_compatible(api_key, base_url, model, name, message, image_url=No
         return None
 
 
-def get_ai_reply(message, image_url=None):
+def get_ai_reply(message, image_url=None, customer_name=""):
     """Try every configured AI slot in order.
 
     Returns (reply, provider_name), or (None, None) if no slot
@@ -263,10 +264,10 @@ def get_ai_reply(message, image_url=None):
     """
     for name, kind, key, base_url, model in provider_slots():
         if kind == "gemini":
-            reply = _ask_gemini(key, model, message, image_url)
+            reply = _ask_gemini(key, model, (f"Customer name: {customer_name}. Address them respectfully as স্যার or ম্যাম according to the name (female name = ম্যাম, male name = স্যার). Customer message: "+message) if customer_name else message, image_url)
         else:
             reply = _ask_openai_compatible(key, base_url, model, name,
-                                           message, image_url)
+                                           (f"Customer name: {customer_name}. Address them as স্যার or ম্যাম by name. Message: "+message) if customer_name else message, image_url)
         if reply and validate_reply(reply):
             return reply, name
         if reply:

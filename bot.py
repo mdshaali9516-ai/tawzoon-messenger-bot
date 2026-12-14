@@ -148,21 +148,37 @@ def handle_event(event):
                      "একটু লিখে পাঠাবেন? তাহলে বুঝিয়ে দিতে পারব।")
         return
 
-    send_typing(sender_id)  # feels human, like someone is typing
-    reply = build_reply(text, image_url=image_url)
+    send_typing(sender_id)
+    name = customer_name(sender_id)
+    reply = build_reply(text, image_url=image_url, customer_name=name)
+    reply = add_respect(reply, name)
     send_message(sender_id, reply)
     if detect_intent(text, has_image=bool(image_url)) == "human_handoff":
         HUMAN_PAUSED.add(sender_id)
         print("Human requested — bot paused for this chat.")
 
 
-def build_reply(text, image_url=None):
+FEMALE_HINTS = ("fatema","ayesha","rahima","nasrin","sharmin","sumaiya","sadia","priya","rina","mina","akhi","mim","tania","farhana","shirin","ruma","nipa","sultana","begum","khatun","akter","islam raisa","hafsa","maliha","sanjida","nova","khushi","hadia","afrina","taskiya","mostofa srabon")
+def customer_name(sender_id):
+    try:
+        r = requests.get(f"https://graph.facebook.com/v21.0/{sender_id}", params={"fields":"first_name,last_name","access_token":PAGE_ACCESS_TOKEN}, timeout=8)
+        if r.status_code==200:
+            d=r.json(); return ((d.get("first_name") or "")+" "+(d.get("last_name") or "")).strip()
+    except Exception: pass
+    return ""
+def add_respect(reply, name):
+    if not name or "স্যার" in reply or "ম্যাম" in reply: return reply
+    title = "ম্যাম" if any(h in name.lower() for h in FEMALE_HINTS) else "স্যার"
+    first = name.split()[0]
+    return f"{first} {title}, " + reply[0].lower() + reply[1:] if reply else reply
+
+def build_reply(text, image_url=None, customer_name=""):
     """Understand first, then reply. Always returns Bangla text."""
     intent = detect_intent(text, has_image=bool(image_url))
 
     # Screenshot or unknown: let the AI look at it / work it out.
-    if intent in ("screenshot", "unknown"):
-        reply, provider = get_ai_reply(text, image_url=image_url)
+    if intent in ("screenshot", "unknown", "smalltalk", "greeting"):
+        reply, provider = get_ai_reply(text, image_url=image_url, customer_name=customer_name)
         if reply:
             print(f"Answered by {provider} (intent={intent}).")
             return reply

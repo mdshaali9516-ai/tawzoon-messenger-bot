@@ -128,7 +128,13 @@ def extract_image_url(message):
 
 def handle_event(event):
     message = event.get("message")
-    if not message or message.get("is_echo"):
+    if not message:
+        return
+    if message.get("is_echo"):
+        # Owner/Page replied manually -> pause bot in that chat
+        rid = event.get("recipient", {}).get("id")
+        if rid and rid != PAGE_ID:
+            HUMAN_PAUSED.add(rid); print("Owner took over chat — bot paused there.")
         return
     sender_id = event.get("sender", {}).get("id")
     if not sender_id or sender_id == PAGE_ID:

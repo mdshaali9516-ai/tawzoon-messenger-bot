@@ -172,7 +172,7 @@ def handle_event(event):
     if "tawzoon.ai.studio/download" in reply:
         if sender_id in LINKS_SENT and not any(k in text.lower() for k in ("link","লিংক","den","দেন","দিন")):
             import re as _re
-            reply = _re.sub(r"প্রথমে অ্যাপটা.*?ভিডিওটা দেখুন:\s*\S+", "আগে যে লিংকগুলো দিয়েছি, ওগুলো দিয়েই শুরু করুন।", reply, flags=_re.S)
+            reply = _re.sub(r"প্রথমে অ্যাপটা.*?ভিডিওটা দেখুন:\s*\S+", "আগে যে লিংকগুলো দিয়েছি, ওগুলো দিয়েই শুরু করুন। আপনি চাইলে আবার আমি আপনাকে লিংক পাঠিয়ে দিতে পারি।", reply, flags=_re.S)
             reply = _re.sub(r"https?://\S+", "", reply).strip()
         else:
             LINKS_SENT.add(sender_id)

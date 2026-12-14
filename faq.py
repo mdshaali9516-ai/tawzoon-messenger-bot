@@ -28,9 +28,12 @@ WHATSAPP = "01337176925"  # emergency only
 # The 3 links, nicely in serial — exactly as Sha Ali gave them,
 # minus the hashtags (he said those went by mistake).
 LINKS_BLOCK = (
-    f"📝 অ্যাকাউন্ট: {REGISTER_LINK}\n"
-    f"📥 অ্যাপ: {DOWNLOAD_LINK}\n"
-    f"🎬 গাইড: {GUIDE_LINK}"
+    "প্রথমে অ্যাপটা ডাউনলোড করুন:\n"
+    f"{DOWNLOAD_LINK}\n"
+    "তারপর এখানে অ্যাকাউন্ট তৈরি করুন:\n"
+    f"{REGISTER_LINK}\n"
+    "না বুঝলে এই ছোট ভিডিওটা দেখুন:\n"
+    f"{GUIDE_LINK}"
 )
 
 # Emergency / human handoff — the ONLY reply that gives the number.
@@ -272,7 +275,7 @@ _REPLIES = {
     "marketing": (
         "অ্যাপের ভিতরে ড্যাশবোর্ড → মার্কেটিং অংশে যান, আর কোর্সেসের "
         "প্রোডাক্ট শেয়ার ভিডিওটা দেখুন। প্রোডাক্টের ছবি/লিংক নিজের "
-        "Facebook প্রোফাইল আর পরিচিতদের কাছে শেয়ার করুন — কেউ অর্ডার "
+        "ফেসবুক প্রোফাইল আর পরিচিতদের কাছে শেয়ার করুন — কেউ অর্ডার "
         "করলে কমিশন আপনার। কোনো জায়গায় আটকালে স্ক্রিনশট পাঠাবেন।"
     ),
     "app_help": (

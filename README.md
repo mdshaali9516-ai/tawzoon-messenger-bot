@@ -88,3 +88,4 @@ python3 test_bot.py    # 109 checks, no keys/network needed
 - `NEW_BOT_SPEC.md` — Sha Ali's spec (14 Dec 2026)
 - `.env.example` — every env var, no values
 - `railway.json` — Railway start command
+<!-- deploy 14 Dec -->

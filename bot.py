@@ -178,6 +178,8 @@ def handle_event(event):
         reply="আপনি কোন প্রোডাক্টটা নিতে চান বলুন। স্যার, এই নাম্বারে কথা বলুন, আপনার প্রোডাক্টটা দ্রুত ডেলিভারি হয়ে যাবে: 01337176925"
     elif "malik" in _low or "মালিক কে" in text:
         reply="TawZoon অ্যাপের মালিক শাহ আলী।"
+    elif "moderator" in _low or "মডারেটর" in text:
+        reply="আপাতত মডারেটর লাগতেছে না, তবে লাগলে অবশ্যই আপনাকে জানাবো। এখন রিসেলার হিসেবে কাজ করতে চাইলে এই ফর্মগুলো পূরণ করুন।\n\n"+LINKS_BLOCK
     elif "assalamu" in _low or "আসসালামু" in text:
         reply="ওয়ালাইকুমুস সালাম। কেমন আছেন? TawZoon নিয়ে কি জানতে চান?"
     reply = add_respect(reply, name)

@@ -40,7 +40,7 @@ from dotenv import load_dotenv
 from flask import Flask, request
 
 from ai import get_ai_reply
-from faq import detect_intent, intent_reply, faq_reply
+from faq import detect_intent, intent_reply, faq_reply, LINKS_BLOCK
 
 load_dotenv()
 
@@ -152,7 +152,10 @@ def handle_event(event):
     send_typing(sender_id)
     name = customer_name(sender_id)
     reply = build_reply(text, image_url=image_url, customer_name=name)
-    if detect_intent(text, has_image=bool(image_url)) in ("unknown","screenshot"):
+    _intent=detect_intent(text, has_image=bool(image_url))
+    if _intent in ("kaj_reseller","registration_help","download_help") and (sender_id not in LINKS_SENT or any(k in text.lower() for k in ("link","লিংক","den","দেন"))):
+        reply=reply.rstrip()+"\n\n"+LINKS_BLOCK; LINKS_SENT.add(sender_id)
+    if _intent in ("unknown","screenshot"):
         import re as _r2; reply=_r2.sub(r"\s*(এখানে|লিংক)?:?\s*$","।",_r2.sub(r"https?://\S+","",reply).strip())
     if "tawzoon.ai.studio/download" in reply:
         if sender_id in LINKS_SENT and not any(k in text.lower() for k in ("link","লিংক","den","দেন","দিন")):
@@ -187,13 +190,13 @@ def build_reply(text, image_url=None, customer_name=""):
     intent = detect_intent(text, has_image=bool(image_url))
 
     # Screenshot or unknown: let the AI look at it / work it out.
-    if intent in ("screenshot", "unknown"):
+    if intent not in ("human_handoff",):
         reply, provider = get_ai_reply(text, image_url=image_url, customer_name=customer_name)
         if reply:
             print(f"Answered by {provider} (intent={intent}).")
             return reply
         print(f"AI unavailable, FAQ fallback (intent={intent}).")
-        return faq_reply(text, has_image=bool(image_url))
+        return intent_reply(intent) if intent!="unknown" else faq_reply(text, has_image=bool(image_url))
 
     # Known intent: built-in human reply, links always right.
     print(f"Answered by intent rules (intent={intent}).")

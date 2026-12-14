@@ -132,7 +132,7 @@ def handle_event(event):
     if not message:
         return
     if message.get("is_echo"):
-        if message.get("app_id"): return  # bot's own reply, not owner
+        if str(message.get("app_id"))=="1699271991830346": return
         # Owner/Page replied manually -> pause bot in that chat
         rid = event.get("recipient", {}).get("id")
         if rid and rid != PAGE_ID:

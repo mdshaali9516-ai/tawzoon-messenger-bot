@@ -165,8 +165,9 @@ def handle_event(event):
     _intent=detect_intent(text, has_image=bool(image_url))
     if _intent in ("product_buy","screenshot") and "01337176925" not in reply:
         reply=reply.rstrip()+" হোয়াটসঅ্যাপ: 01337176925"
-    if _intent in ("kaj_reseller","registration_help","download_help") and (sender_id not in LINKS_SENT or any(k in text.lower() for k in ("link","লিংক","den","দেন","ki vabe","kivabe","কিভাবে","ji","জী"))):
-        reply=re.sub(r"https?://\S+","",reply).strip()+"\n\n"+LINKS_BLOCK; LINKS_SENT.add(sender_id)
+    if _intent in ("kaj_reseller","registration_help","download_help"):
+        reply=re.sub(r"https?://\S+","",reply)
+        reply=re.sub(r"\n*প্রথমে অ্যাপ.*","",reply,flags=re.S).strip()+"\n\n"+LINKS_BLOCK; LINKS_SENT.add(sender_id)
     if _intent in ("unknown","screenshot"):
         import re as _r2; reply=_r2.sub(r"\s*(এখানে|লিংক)?:?\s*$","।",_r2.sub(r"https?://\S+","",reply).strip())
     if "tawzoon.ai.studio/download" in reply: LINKS_SENT.add(sender_id)

@@ -28,15 +28,9 @@ WHATSAPP = "01337176925"  # emergency only
 # The 3 links, nicely in serial — exactly as Sha Ali gave them,
 # minus the hashtags (he said those went by mistake).
 LINKS_BLOCK = (
-    "🚀 TawZoon-এর সঙ্গে শুরু হোক আপনার নতুন যাত্রা!\n\n"
-    "📝 অ্যাকাউন্ট তৈরি করুন:\n"
-    f"{REGISTER_LINK}\n\n"
-    "📥 অ্যাপ ডাউনলোড করুন:\n"
-    f"{DOWNLOAD_LINK}\n\n"
-    "🎬 গাইড ভিডিও দেখুন:\n"
-    f"{GUIDE_LINK}\n\n"
-    "আজই অ্যাকাউন্ট খুলুন, অ্যাপ ডাউনলোড করুন এবং গাইড ভিডিও দেখে "
-    "TawZoon-এর সঙ্গে নিজের ব্যবসার যাত্রা শুরু করুন। ❤️"
+    f"📝 অ্যাকাউন্ট: {REGISTER_LINK}\n"
+    f"📥 অ্যাপ: {DOWNLOAD_LINK}\n"
+    f"🎬 গাইড: {GUIDE_LINK}"
 )
 
 # Emergency / human handoff — the ONLY reply that gives the number.
@@ -130,11 +124,11 @@ _INTENT_KEYWORDS = [
         "লিংক দেন", "link din", "লিংক দিন", "link", "লিংক",
         "শুরু করতে চাই", "shuru korte chai",
     ]),
+    ("thanks", ["thank you","thanks","ধন্যবাদ","dhonnobad","শুকরিয়া"]),
     ("smalltalk", [
         "কেমন আছেন", "kemon achen", "kemon asen", "kamon asen", "kamon achen", "কেমন আছো", "kemon acho",
         "how are you","how r you","ki koren","কি করেন","ki korcho", "কি খবর", "ki khobor", "ভালো আছেন", "bhalo achen",
-        "আপনার নাম কি", "apnar nam ki", "কে আপনি", "ke apni", "ধন্যবাদ",
-        "dhonnobad", "thank", "শুভ সকাল", "শুভ রাত্রি", "good morning",
+        "আপনার নাম কি", "apnar nam ki", "কে আপনি", "ke apni", "শুভ সকাল", "শুভ রাত্রি", "good morning",
         "good night", "আল্লাহ হাফেজ", "allah hafez", "bye", "বিদায়",
     ]),
     ("greeting", [
@@ -173,6 +167,7 @@ def detect_intent(text, has_image=False):
 #  REPLIES — human, warm, short. Links only where they help.
 # ------------------------------------------------------------
 _REPLIES = {
+    "thanks": "আপনাকেও অনেক ধন্যবাদ। 😊 আর কিছু জানতে চাইলে বলবেন, আমি আছি।",
     "smalltalk": (
         "আমি ভালো আছি, আলহামদুলিল্লাহ। 😊 আপনি কেমন আছেন? "
         "আজ আপনাকে কিভাবে সাহায্য করতে পারি বলুন।"

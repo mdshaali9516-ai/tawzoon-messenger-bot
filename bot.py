@@ -57,7 +57,8 @@ SEND_API_URL = "https://graph.facebook.com/v21.0/me/messages"
 SEEN_MESSAGE_IDS = deque(maxlen=500)
 # Customers who asked for a human: bot stops replying to them
 # so Sha Ali / support team can take over that chat.
-HUMAN_PAUSED = set()
+HUMAN_PAUSED = {}  # sender -> expiry time
+import time as _time
 LINKS_SENT = set()
 
 
@@ -134,7 +135,7 @@ def handle_event(event):
         # Owner/Page replied manually -> pause bot in that chat
         rid = event.get("recipient", {}).get("id")
         if rid and rid != PAGE_ID:
-            HUMAN_PAUSED.add(rid); print("Owner took over chat — bot paused there.")
+            HUMAN_PAUSED[rid]=_time.time()+600; print("Owner took over chat — bot paused there.")
         return
     sender_id = event.get("sender", {}).get("id")
     if not sender_id or sender_id == PAGE_ID:
@@ -143,8 +144,8 @@ def handle_event(event):
     if mid and already_seen(mid):
         return
 
-    if sender_id in HUMAN_PAUSED:
-        print("Human handoff chat — bot stays silent.")
+    if HUMAN_PAUSED.get(sender_id,0) > _time.time():
+        print("Owner/human chat — bot silent 10 min.")
         return
     text = (message.get("text") or "").strip()
     image_url = extract_image_url(message)
@@ -175,7 +176,7 @@ def handle_event(event):
     reply = add_respect(reply, name)
     send_message(sender_id, reply)
     if detect_intent(text, has_image=bool(image_url)) == "human_handoff":
-        HUMAN_PAUSED.add(sender_id)
+        HUMAN_PAUSED[sender_id]=_time.time()+600
         print("Human requested — bot paused for this chat.")
 
 

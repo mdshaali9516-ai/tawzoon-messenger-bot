@@ -9,7 +9,7 @@ from collections import deque
 import requests
 from dotenv import load_dotenv
 from flask import Flask, request
-from ai import get_ai_reply, extract_screenshot_product_info
+from ai import get_ai_reply, extract_screenshot_product_info, transcribe_audio
 from product_search import (EXACT_NOT_FOUND_REPLY,
     FALLBACK_REPLY as PRODUCT_FALLBACK, INVALID_SKU_REPLY,
     extract_sku, format_product_reply, is_likely_product_query,
@@ -97,6 +97,12 @@ def extract_image_url(message):
         if url and a.get("type") in ("image","file","sticker",None):
             return url
     return None
+def extract_audio_url(message):
+    for a in message.get("attachments") or []:
+        url=(a.get("payload") or {}).get("url")
+        if url and a.get("type")=="audio":
+            return url
+    return None
 
 def fetch_image_bytes(url):
     if not url: return None,None
@@ -122,11 +128,44 @@ def is_image_followup(text):
         return False
     if "dam koto" in t or "দাম কত" in t:
         return True
+    if any(w in t for w in ("এটা কি নাই","এটা আছে নি","আছে নি","কি নাই","ache ni","ase ni","ki nai","বলছি এ","eta ki nai")):
+        return True
     m = _IMAGE_FOLLOWUP.match(t)
     # Must contain a demonstrative or an availability word —
     # a bare "nibo"/"link" alone is not a picture follow-up.
     return bool(m and (m.group(1) or m.group(3)))
 
+
+_AVAIL_WORDS=("ache ni","ase ni","ache ki","ase ki","ki nai","ache?","ase?","available","stock ache","stock ase","আছে নি","আসে নি","কি নাই","আছে কি","স্টক আছে","পাওয়া যাবে","pawa jabe")
+def is_availability_question(text):
+    t=(text or "").strip().lower()
+    return bool(t) and (is_image_followup(t) or any(w in t for w in _AVAIL_WORDS))
+def is_explicit_availability(text):
+    t=(text or "").lower()
+    return any(w in t for w in ("আছে নি","আসে নি","কি নাই","ache ni","ase ni","ki nai","বলছি এ"))
+RECENT_AVAILABILITY={}
+def _availability_duplicate(sender):
+    now=time.time()
+    if now-RECENT_AVAILABILITY.get(sender,0)<=90:
+        return True
+    RECENT_AVAILABILITY[sender]=now
+    return False
+
+RECENT_CONTEXT={}  # sender -> [(role,text,at)] last turns, 30 min
+def _remember(sender,role,text):
+    if not sender or not str(text or "").strip(): return
+    turns=[t for t in RECENT_CONTEXT.get(sender,[]) if time.time()-t[2]<=1800]
+    turns.append((role,str(text).strip()[:300],time.time()))
+    RECENT_CONTEXT[sender]=turns[-12:]
+def _context_text(sender):
+    turns=[t for t in RECENT_CONTEXT.get(sender,[]) if time.time()-t[2]<=1800]
+    lines=[f"{r}: {t}" for r,t,_ in turns[-10:]]
+    img=RECENT_IMAGES.get(sender) or {}
+    if img and time.time()-img.get("at",0)<=RECENT_IMAGE_TTL:
+        lines.append("context: customer/business recently shared a product photo"
+                     +(" (quoted/referenced)" if img.get("owner_sent") else "")
+                     +(f" caption={img.get('caption')}" if img.get("caption") else ""))
+    return "\n".join(lines)
 
 def _is_duplicate_trigger(sender, kind, digest, ttl):
     now = time.time()
@@ -205,6 +244,13 @@ def handle_event(event):
 def _handle_locked(sender,message,claimed_state=None):
     if HUMAN_PAUSED.get(sender,0)>time.time(): return
     text=(message.get("text") or "").strip()
+    _audio_url=extract_audio_url(message)
+    if _audio_url and not text:
+        _ab,_am=fetch_image_bytes(_audio_url)
+        text=transcribe_audio(_ab,_am)
+        print(f"Voice transcript: {text[:120]!r}",flush=True)
+        if not text:
+            send_message(sender,add_respect("ভয়েসটা ঠিকমতো শুনতে পাই নাই, আরেকবার পাঠাবেন?",customer_name(sender))); return
     image_url=extract_image_url(message)
     is_image=bool(image_url); image_bytes=image_mime=None
     recent_image_url=None
@@ -252,12 +298,23 @@ def _handle_locked(sender,message,claimed_state=None):
                 if not image_bytes:
                     image_bytes,image_mime=fetch_image_bytes(recent_image_url)
                     recent["bytes"],recent["mime"]=image_bytes,image_mime
+            elif recent and is_availability_question(text) and _availability_duplicate(sender):
+                return  # repeated stock question: one reply only
             elif recent and recent.get("state") in ("claimed","answered") \
-                    and time.time()-recent.get("answered_at",0)<=180:
+                    and time.time()-recent.get("answered_at",0)<=180 \
+                    and not is_explicit_availability(text):
                 return  # pair/previous picture already owns a reply;
                         # NEVER re-claim an answered picture (grid bug)
             elif recent and recent.get("state")=="claimed":
                 return  # image handler still searching; it will reply
+            elif recent and is_explicit_availability(text) \
+                    and time.time()-recent.get("at",0)<=RECENT_IMAGE_TTL:
+                _state=recent; is_image=True
+                image_bytes,image_mime=recent.get("bytes"),recent.get("mime")
+                recent_image_url=recent.get("url")
+                if not image_bytes:
+                    image_bytes,image_mime=fetch_image_bytes(recent_image_url)
+                    recent["bytes"],recent["mime"]=image_bytes,image_mime
             # else: no picture at all / long-answered -> ask-photo below
     if text and not is_image:
         digest=hashlib.sha256(re.sub(r"\s+"," ",text.strip().lower()).encode()).hexdigest()
@@ -270,13 +327,14 @@ def _handle_locked(sender,message,claimed_state=None):
         reply="ছবিটা এখনো পাই নাই স্যার। প্রোডাক্টের ছবিটা আবার পাঠাবেন? ছবি পেলেই নাম, কোড আর দাম জানিয়ে দিচ্ছি।"
         send_message(sender,add_respect(reply,name)); return
     try:
-        reply=build_reply(text,has_image=is_image,image_bytes=image_bytes,image_mime=image_mime,image_url=image_url or recent_image_url)
+        _remember(sender,"customer",text or "[product photo]")
+        reply=build_reply(text,has_image=is_image,image_bytes=image_bytes,image_mime=image_mime,image_url=image_url or recent_image_url,context=_context_text(sender))
     except Exception:
         # Claimer must always send the one reply; other handlers
         # have already suppressed themselves for this picture.
         reply=EXACT_NOT_FOUND_REPLY if is_image else faq_reply(text)
     intent=detect_intent(text,has_image=is_image)
-    if intent in ("kaj_reseller","moderator","salary","money","team","reference","products_work"):
+    if intent in ("kaj_reseller","moderator","salary","money","team","reference","products_work") and not is_availability_question(text):
         if LINKS_BLOCK not in reply:
             reply=re.sub(r"https?://\S+","",reply); reply=re.sub(r"\n*প্রথমে অ্যাপ.*","",reply,flags=re.S).strip()+"\n\n"+LINKS_BLOCK
         LINKS_SENT.add(sender)
@@ -311,6 +369,7 @@ def _handle_locked(sender,message,claimed_state=None):
         with _STATE_LOCK:
             _state["state"]="answered"; _state["answered_at"]=time.time()
     if intent=="human_handoff": HUMAN_PAUSED[sender]=time.time()+60
+    _remember(sender,"business",reply)
     if reply.startswith("ওয়ালাইকুমুস সালাম") or "whatsapp.com/channel" in reply:
         send_message(sender,reply)
     else:
@@ -598,13 +657,15 @@ _DETERMINISTIC_INTENTS = _PROTECTED_INTENTS | {
 
 
 def build_reply(text, has_image=False, image_bytes=None, image_mime=None,
-                image_url=None):
+                image_url=None, context=""):
     product_reply = find_product_reply(
         text, has_image=has_image, image_bytes=image_bytes,
         image_mime=image_mime, image_url=image_url)
     if product_reply:
         return product_reply
     intent = detect_intent(text, has_image=has_image)
+    if is_availability_question(text) and not has_image:
+        return "এই প্রোডাক্টটার ছবি বা নামটা পাঠাবেন? দেখেই আছে কিনা জানিয়ে দিচ্ছি।"
     if has_image and (not text or is_image_followup(text)
                       or (is_likely_product_query(text) and not any(
                           w in (text or "").lower()
@@ -616,7 +677,7 @@ def build_reply(text, has_image=False, image_bytes=None, image_mime=None,
             text or "Customer sent this screenshot. Explain in Bangla "
                     "what this screen shows and help with it.",
             image_url=image_url, image_bytes=image_bytes,
-            image_mime=image_mime)
+            image_mime=image_mime, context=context)
         if reply:
             print(f"Answered by {provider} (screenshot).", flush=True)
             return reply
@@ -627,7 +688,7 @@ def build_reply(text, has_image=False, image_bytes=None, image_mime=None,
         return intent_reply(intent)
     reply, provider = get_ai_reply(text, image_url=image_url,
                                    image_bytes=image_bytes,
-                                   image_mime=image_mime)
+                                   image_mime=image_mime, context=context)
     if reply:
         print(f"Answered by {provider} (intent={intent}).", flush=True)
         return reply

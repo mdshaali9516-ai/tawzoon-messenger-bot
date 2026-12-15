@@ -184,8 +184,11 @@ def provider_slots():
 # ------------------------------------------------------------
 #  PROVIDER CALLS
 # ------------------------------------------------------------
-def _ask_gemini(api_key, model, message, image_url=None, image_bytes=None, image_mime=None, system_prompt=None, temperature=0.4, timeout=6, max_tokens=400, json_mode=False):
+def _ask_gemini(api_key, model, message, image_url=None, image_bytes=None, image_mime=None, system_prompt=None, temperature=0.4, timeout=6, max_tokens=400, json_mode=False, audio_bytes=None, audio_mime=None):
     parts = [{"text": message or "Customer sent this screenshot. Reply helpfully in Bangla."}]
+    if audio_bytes:
+        parts.append({"inline_data": {"mime_type": (audio_mime or "audio/ogg").split(";")[0],
+            "data": base64.b64encode(audio_bytes).decode()}})
     if image_bytes:
         parts.append({"inline_data": {"mime_type": image_mime or "image/jpeg",
             "data": base64.b64encode(image_bytes).decode()}})
@@ -503,10 +506,41 @@ def extract_product_query_from_image(image_bytes=None, image_mime=None, caption=
     return info.get("name") or ""
 
 
-def get_ai_reply(message, image_url=None, customer_name="", image_bytes=None, image_mime=None):
+TRANSCRIBE_PROMPT = """Transcribe this voice note exactly as spoken.
+The speaker may use Bangla, Banglish or English. Return ONLY the
+transcript text, in the language/script they used, no explanation,
+no quotes, no translation. If there is no clear speech, return empty."""
+
+def transcribe_audio(audio_bytes=None, audio_mime=None):
+    """Voice note -> transcript via Gemini keys, rotating on failure.
+    Returns '' when no key / download / transcription fails."""
+    if not audio_bytes:
+        return ""
+    mime=(audio_mime or "audio/ogg").split(";")[0].strip().lower()
+    if mime in ("audio/opus","audio/x-opus"): mime="audio/ogg"
+    if not mime.startswith("audio/"): mime="audio/ogg"
+    for name,kind,key,_u,model in provider_slots():
+        if kind!="gemini": continue
+        for mdl in dict.fromkeys([model,"gemini-2.0-flash"]):
+            reply=_ask_gemini(key,mdl,TRANSCRIBE_PROMPT,audio_bytes=audio_bytes,
+                audio_mime=mime,system_prompt=TRANSCRIBE_PROMPT,
+                temperature=0,timeout=25,max_tokens=600)
+            text=re.sub(r"\s+"," ",str(reply or "")).strip(" \"'")
+            if text and text.lower() not in ("empty","none","no speech","[no speech]"):
+                print(f"Voice transcribed by {name}: {text[:120]}",flush=True)
+                return text[:1000]
+    return ""
+
+
+def get_ai_reply(message, image_url=None, customer_name="", image_bytes=None, image_mime=None, context=""):
     """Ask first 3 AI slots in parallel, take fastest good reply."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
     msg = message
+    if context:
+        msg=("Conversation so far (understand FULL context before replying; "
+             "quoted/recent photo and earlier turns matter; reply short, human, "
+             "only to the latest point; no unrelated pitch or links):\n"
+             +context+"\nLatest customer message: "+str(message))
     slots = provider_slots()[:3]
     if not slots:
         return None, None

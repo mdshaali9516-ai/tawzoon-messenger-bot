@@ -14,10 +14,11 @@ bot.customer_name=lambda sid: NAMES.get(sid,"Rahim")
 bot.fetch_image_bytes=lambda url:(b"fakejpg","image/jpeg")
 bot.deterministic_pixel_scan=lambda *a,**k:None
 client=bot.app.test_client(); n=[0]; fails=[]; total=[0]
-def payload(text=None,sender="111",image=False):
+def payload(text=None,sender="111",image=False,audio=False):
     n[0]+=1; msg={"mid":f"m{n[0]}"}
     if text: msg["text"]=text
     if image: msg["attachments"]=[{"type":"image","payload":{"url":"https://example.com/p.jpg"}}]
+    if audio: msg["attachments"]=[{"type":"audio","payload":{"url":"https://example.com/v.ogg"}}]
     return {"object":"page","entry":[{"messaging":[{"sender":{"id":sender},"recipient":{"id":bot.PAGE_ID},"message":msg}]}]}
 def send(p):
     before=len(SENT); r=client.post("/webhook",json=p); assert r.status_code==200
@@ -196,7 +197,7 @@ bot.FOLLOWUP_WAIT_SECONDS=40
 # answered picture (grid -> prior SKU, maroon/green identical
 # doubles), then the real image replied again.
 _orig_build=bot.build_reply
-def _slow_build(text,has_image=False,image_bytes=None,image_mime=None,image_url=None):
+def _slow_build(text,has_image=False,image_bytes=None,image_mime=None,image_url=None,**k):
     time.sleep(1.2)  # slow visual search
     sku="SKU-34696" if "grid" in (image_url or "") else "SKU-34375"
     return f"Product {sku} 755 টাকা https://tawzoon.ai.studio/?product={sku}"
@@ -333,6 +334,26 @@ check("round5 scan absent not claimed",_p is None,_p)
 product_search._catalog_candidates=_orig_cand
 product_search._verify_by_catalog_images=_orig_verify
 product_search.fetch_product_detail=_orig_detail
+
+
+# voice + availability context (Manik case)
+bot.transcribe_audio=lambda b,m:"ami kaj korte chai"
+bot.RECENT_TRIGGERS.clear()
+r=send(payload(None,"9001",audio=True)); check("voice understood work links",r and "download" in r[0][1] and "লিখে" not in r[0][1],r)
+bot.transcribe_audio=lambda b,m:""
+r=send(payload(None,"9002",audio=True)); check("voice fail resend not write",r and "ভয়েসটা" in r[0][1] and "লিখে" not in r[0][1],r)
+bot.extract_screenshot_product_info=lambda **k:{}
+bot.visual_search_live=lambda b,m:("not_found",None,["jeans"])
+bot.deterministic_pixel_scan=lambda *a,**k:None
+r1=send(payload("বলছি এ-র কি আছে নি","9003",image=True))
+r2=send(payload("এটা আছে নি","9003"))
+check("photo availability one reply no pitch",len(r1)==1 and r2==[] and "download" not in r1[0][1] and "register" not in r1[0][1],(r1,r2))
+
+_ctx=[]
+bot.get_ai_reply=lambda *a,**k:(_ctx.append(k.get("context","")) or ("ঠিক আছে, দেখে জানাচ্ছি।","mock"))
+send(payload("jeans pant ta lagbe","9101")); send(payload("oita ki hobe","9101"))
+check("context passed to AI",any("jeans pant ta lagbe" in c for c in _ctx),_ctx)
+bot.get_ai_reply=lambda *a,**k:(None,None)
 
 print(f"\n{total[0]} checks, {len(fails)} failures")
 sys.exit(1 if fails else 0)

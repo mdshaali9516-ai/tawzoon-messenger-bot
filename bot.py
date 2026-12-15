@@ -28,8 +28,14 @@ SEEN_MESSAGE_IDS = deque(maxlen=500)
 HUMAN_PAUSED = {}
 LINKS_SENT = set()
 RECENT_IMAGES = {}
+_IMAGE_STATES = {}  # sender -> {mid: state}; latest also in RECENT_IMAGES
+_IMAGE_SEQ = [0]
+_STATE_LOCK = threading.Lock()
 RECENT_IMAGE_TTL = 600
-FOLLOWUP_WAIT_SECONDS = 40  # caption text may precede image >8s live
+# Caption text may precede the image event by >40s live (round 3
+# doubles: text timed out, claimed the PREVIOUS answered picture,
+# image then replied again). Wait long enough for the pair image.
+FOLLOWUP_WAIT_SECONDS = 90
 RECENT_TRIGGERS = {}
 IMAGE_DEDUPE_TTL = 120
 TEXT_DEDUPE_TTL = 30
@@ -40,9 +46,24 @@ _SENDER_LOCKS_GUARD = threading.Lock()
 app = Flask(__name__)
 
 def already_seen(mid):
+    # Atomic: Meta retries a slow webhook in a parallel thread;
+    # check-and-mark must not race or the retry double-replies.
     if not mid: return False
-    if mid in SEEN_MESSAGE_IDS: return True
-    SEEN_MESSAGE_IDS.append(mid); return False
+    with _STATE_LOCK:
+        if mid in SEEN_MESSAGE_IDS: return True
+        SEEN_MESSAGE_IDS.append(mid); return False
+
+
+def _claim_image(state, by):
+    """Atomically claim one picture for exactly one handler.
+    Only the claimer searches/sends; every other handler for the
+    same image+caption pair suppresses, whatever SKU it would
+    have found. An answered picture can never be re-claimed."""
+    with _STATE_LOCK:
+        if state.get("state") != "pending":
+            return False
+        state["state"] = "claimed"; state["claimed_by"] = by
+        return True
 
 @app.route("/", methods=["GET"])
 def home(): return "TawZoon Messenger Bot is running!", 200
@@ -135,68 +156,109 @@ def handle_event(event):
         return
     sender=str(event.get("sender",{}).get("id") or "")
     if not sender or sender==PAGE_ID: return
-    # Caption race (live 15 Dec, brown Ferrari double reply): the
-    # "ata ase" text event can arrive BEFORE the image event, so
-    # register the pending image before taking the sender lock and
-    # let a follow-up text wait briefly for it instead of sending
-    # a generic reply first and a second reply for the picture.
+    if already_seen(message.get("mid")): return  # webhook retry
+    # Caption race (live 15 Dec doubles): the "ata ase" text event
+    # can arrive long BEFORE the image event. Round 3: text waited
+    # 20-40s, timed out, then claimed the PREVIOUS answered
+    # picture (grid got the prior SKU-34375, then the grid image
+    # replied SKU-34696; maroon/green doubles looked identical
+    # because the previous picture was the same product).
+    # Fix: the image handler atomically claims its own picture at
+    # registration; a follow-up text only waits/suppresses, and
+    # an answered picture is NEVER re-claimed by a follow-up.
     _url=extract_image_url(message)
+    _claimed_state=None
     if _url:
-        RECENT_IMAGES[sender]={"bytes":None,"mime":None,"url":_url,
-            "caption":(message.get("text") or "").strip(),
-            "at":time.time(),"answered_at":0,"pending":True}
+        with _STATE_LOCK:
+            _IMAGE_SEQ[0]+=1
+            _st={"bytes":None,"mime":None,"url":_url,
+                "caption":(message.get("text") or "").strip(),
+                "at":time.time(),"answered_at":0,"seq":_IMAGE_SEQ[0],
+                "mid":message.get("mid"),"state":"claimed",
+                "claimed_by":message.get("mid")}
+            _IMAGE_STATES.setdefault(sender,{})[message.get("mid")]=_st
+            RECENT_IMAGES[sender]=_st
     elif is_image_followup((message.get("text") or "").strip()):
         # Wait (before the sender lock, so the image event can
-        # register/answer meanwhile) up to FOLLOWUP_WAIT_SECONDS
-        # for a pending/new image or its answer. Live caption
-        # text arrived >8s before the image and got a generic
-        # pitch + second reply; never do that again.
+        # register/claim/answer meanwhile) for the pair image.
         _start=time.time()
-        _prev=RECENT_IMAGES.get(sender) or {}
-        _wait=FOLLOWUP_WAIT_SECONDS
-        if _prev.get('answered_at') and _start-_prev['answered_at']<=180:
-            _wait=min(_wait,20)  # duplicate caption vs next image
-        while time.time()-_start < _wait:
-            _r=RECENT_IMAGES.get(sender)
-            if _r and _r.get("at",0)>=_start-2:
-                break  # new/pending image registered
-            if _r and _r.get("answered_at",0)>=_start:
-                break  # image answered while we waited
-            if _r and not _r.get("answered_at") \
-                    and time.time()-_r.get("at",0)<=RECENT_IMAGE_TTL:
-                break  # unanswered picture already here
-            time.sleep(0.25)
+        while True:
+            with _STATE_LOCK:
+                _r=RECENT_IMAGES.get(sender)
+            if _r and time.time()-_r.get("at",0)<=RECENT_IMAGE_TTL:
+                if _r.get("state") in ("claimed","answered"):
+                    # An image handler owns the one reply for this
+                    # picture; if this text is the caption of a
+                    # NEXT picture not yet arrived, that picture's
+                    # handler will reply. Either way text must not
+                    # search (round 3: it searched the stale one).
+                    return
+                if _claim_image(_r, message.get("mid")):
+                    _claimed_state=_r; break
+                return  # lost the claim race: other handler replies
+            if time.time()-_start>=FOLLOWUP_WAIT_SECONDS:
+                break  # no pair image: locked handler decides
+            time.sleep(0.1)
     with _sender_lock(sender):
-        _handle_locked(sender,message)
+        _handle_locked(sender,message,_claimed_state)
 
-def _handle_locked(sender,message):
-    if already_seen(message.get("mid")): return
+def _handle_locked(sender,message,claimed_state=None):
     if HUMAN_PAUSED.get(sender,0)>time.time(): return
     text=(message.get("text") or "").strip()
     image_url=extract_image_url(message)
     is_image=bool(image_url); image_bytes=image_mime=None
     recent_image_url=None
+    _state=claimed_state
     if is_image:
-        _pend=RECENT_IMAGES.get(sender) or {}
-        if _pend.get("url")==image_url and _pend.get("claimed_by_followup") \
-                and time.time()-_pend.get("answered_at",0)<=180:
-            return  # follow-up text already answered this picture
+        # Own state by mid: a newer picture registering meanwhile
+        # must not overwrite this handler's claim/answered flags.
+        with _STATE_LOCK:
+            _state=(_IMAGE_STATES.get(sender) or {}).get(message.get("mid"))
+            if _state is None:
+                _IMAGE_SEQ[0]+=1
+                _state={"bytes":None,"mime":None,"url":image_url,
+                    "caption":text,"at":time.time(),"answered_at":0,
+                    "seq":_IMAGE_SEQ[0],"mid":message.get("mid"),
+                    "state":"pending","claimed_by":None}
+                _IMAGE_STATES.setdefault(sender,{})[message.get("mid")]=_state
+                RECENT_IMAGES[sender]=_state
+        if _state.get("state")=="answered":
+            return
+        if _state.get("state")=="claimed" \
+                and _state.get("claimed_by")!=message.get("mid"):
+            return  # follow-up text claimed this picture; it replies
+        _claim_image(_state, message.get("mid"))
+        # A NEW screenshot (new mid) always gets a reply, even if
+        # the same product/bytes were answered before.
         image_bytes,image_mime=fetch_image_bytes(image_url)
-        # A NEW screenshot always gets a reply, even if the same
-        # product/bytes were answered before (webhook retries are
-        # already stopped by message-id). Dedupe only stops the
-        # picture + "ata ase" double reply, via answered_at below.
-        RECENT_IMAGES[sender]={"bytes":image_bytes,"mime":image_mime,"url":image_url,"caption":text,"at":time.time(),"answered_at":0}
+        _state["bytes"],_state["mime"]=image_bytes,image_mime
     elif is_image_followup(text):
-        recent=RECENT_IMAGES.get(sender)
-        if recent and time.time()-recent.get("answered_at",0)<=180:
-            return  # this picture already answered; no double reply
-        if recent and time.time()-recent["at"]<=RECENT_IMAGE_TTL:
-            recent["claimed_by_followup"]=True
-            is_image=True; image_bytes,image_mime=recent["bytes"],recent["mime"]
-            recent_image_url=recent.get("url")
+        if _state is not None:
+            # Claimed a pending pair picture in handle_event.
+            is_image=True; image_bytes,image_mime=_state.get("bytes"),_state.get("mime")
+            recent_image_url=_state.get("url")
             if not image_bytes:
-                image_bytes,image_mime=fetch_image_bytes(recent.get("url")); recent["bytes"],recent["mime"]=image_bytes,image_mime
+                image_bytes,image_mime=fetch_image_bytes(recent_image_url)
+                _state["bytes"],_state["mime"]=image_bytes,image_mime
+        else:
+            with _STATE_LOCK:
+                recent=RECENT_IMAGES.get(sender)
+            if recent and recent.get("state")=="pending" \
+                    and time.time()-recent.get("at",0)<=RECENT_IMAGE_TTL \
+                    and _claim_image(recent, message.get("mid")):
+                _state=recent; is_image=True
+                image_bytes,image_mime=recent.get("bytes"),recent.get("mime")
+                recent_image_url=recent.get("url")
+                if not image_bytes:
+                    image_bytes,image_mime=fetch_image_bytes(recent_image_url)
+                    recent["bytes"],recent["mime"]=image_bytes,image_mime
+            elif recent and recent.get("state") in ("claimed","answered") \
+                    and time.time()-recent.get("answered_at",0)<=180:
+                return  # pair/previous picture already owns a reply;
+                        # NEVER re-claim an answered picture (grid bug)
+            elif recent and recent.get("state")=="claimed":
+                return  # image handler still searching; it will reply
+            # else: no picture at all / long-answered -> ask-photo below
     if text and not is_image:
         digest=hashlib.sha256(re.sub(r"\s+"," ",text.strip().lower()).encode()).hexdigest()
         if _is_duplicate_trigger(sender,"text",digest,TEXT_DEDUPE_TTL): return
@@ -207,7 +269,12 @@ def _handle_locked(sender,message):
     if is_image_followup(text) and not is_image:
         reply="ছবিটা এখনো পাই নাই স্যার। প্রোডাক্টের ছবিটা আবার পাঠাবেন? ছবি পেলেই নাম, কোড আর দাম জানিয়ে দিচ্ছি।"
         send_message(sender,add_respect(reply,name)); return
-    reply=build_reply(text,has_image=is_image,image_bytes=image_bytes,image_mime=image_mime,image_url=image_url or recent_image_url)
+    try:
+        reply=build_reply(text,has_image=is_image,image_bytes=image_bytes,image_mime=image_mime,image_url=image_url or recent_image_url)
+    except Exception:
+        # Claimer must always send the one reply; other handlers
+        # have already suppressed themselves for this picture.
+        reply=PRODUCT_FALLBACK if is_image else faq_reply(text)
     intent=detect_intent(text,has_image=is_image)
     if intent in ("kaj_reseller","moderator","salary","money","team","reference","products_work"):
         if LINKS_BLOCK not in reply:
@@ -236,8 +303,11 @@ def _handle_locked(sender,message):
         (PRODUCT_FALLBACK.strip(),EXACT_NOT_FOUND_REPLY.strip(),INVALID_SKU_REPLY.strip()))
     if (_product_picture or intent=="product_buy" or any(w in low for w in ("kinbo","kinte chai","nite chai","কিনব","কিনতে চাই"))) and WHATSAPP_NUMBER not in reply:
         reply=reply.rstrip()+"\nস্যার, এই নাম্বারে কথা বলুন, আপনার প্রোডাক্টটা দ্রুত ডেলিভারি হয়ে যাবে: "+WHATSAPP_NUMBER
-    if is_image and sender in RECENT_IMAGES:
-        RECENT_IMAGES[sender]["answered_at"]=time.time()
+    if is_image and _state is not None:
+        # Mark THIS picture answered, not whatever newer picture
+        # may have registered while the search was running.
+        with _STATE_LOCK:
+            _state["state"]="answered"; _state["answered_at"]=time.time()
     if intent=="human_handoff": HUMAN_PAUSED[sender]=time.time()+60
     if reply.startswith("ওয়ালাইকুমুস সালাম") or "whatsapp.com/channel" in reply:
         send_message(sender,reply)

@@ -189,5 +189,84 @@ check("followup no image asks photo no pitch",r and "ছবিটা আবা�
 check("followup variants",bot.is_image_followup("eta ki ase") and bot.is_image_followup("product ta ase?"),"")
 bot.FOLLOWUP_WAIT_SECONDS=40
 
+# --- round 4: atomic claim, exactly one reply per image+caption ---
+# Live round 3: caption text timed out and claimed the PREVIOUS
+# answered picture (grid -> prior SKU, maroon/green identical
+# doubles), then the real image replied again.
+_orig_build=bot.build_reply
+def _slow_build(text,has_image=False,image_bytes=None,image_mime=None,image_url=None):
+    time.sleep(1.2)  # slow visual search
+    sku="SKU-34696" if "grid" in (image_url or "") else "SKU-34375"
+    return f"Product {sku} 755 টাকা https://tawzoon.ai.studio/?product={sku}"
+bot.build_reply=_slow_build
+def payload_url(sender,url=None,text=None,mid=None):
+    n[0]+=1; msg={"mid":mid or f"m{n[0]}"}
+    if text: msg["text"]=text
+    if url: msg["attachments"]=[{"type":"image","payload":{"url":url}}]
+    return {"object":"page","entry":[{"messaging":[{"sender":{"id":sender},"recipient":{"id":bot.PAGE_ID},"message":msg}]}]}
+def run_pair(sender,first,second,delay=0.3):
+    bot.RECENT_IMAGES.pop(sender,None); bot._IMAGE_STATES.pop(sender,None)
+    bot.HUMAN_PAUSED.pop(sender,None); bot.RECENT_TRIGGERS.clear()
+    before=len(SENT); ts=[]
+    for i,p in enumerate([first,second]):
+        t=_th.Thread(target=lambda p=p: send(p)); t.start(); ts.append(t)
+        if i==0: time.sleep(delay)
+    for t in ts: t.join()
+    return SENT[before:]
+bot.FOLLOWUP_WAIT_SECONDS=5
+# text before image, previous picture answered long ago (grid case)
+bot.RECENT_IMAGES["9201"]={"bytes":b"x","mime":"image/jpeg","url":"https://e/prev.jpg",
+    "caption":"","at":time.time()-300,"answered_at":time.time()-200,"seq":0,
+    "mid":"old","state":"answered","claimed_by":"old"}
+bot._IMAGE_STATES.pop("9201",None); bot.RECENT_TRIGGERS.clear()
+_before=len(SENT)
+_t=_th.Thread(target=lambda: send(payload_url("9201",text="ata ase"))); _t.start()
+time.sleep(0.5); send(payload_url("9201",url="https://e/grid.jpg")); _t.join()
+r=SENT[_before:]
+check("round4 text-before grid single correct no stale",
+      len(r)==1 and "SKU-34696" in r[0][1] and "SKU-34375" not in r[0][1],r)
+# image before text, slow search
+r=run_pair("9202",payload_url("9202",url="https://e/maroon.jpg"),
+           payload_url("9202",text="ata ase"))
+check("round4 image-before slow single",len(r)==1 and "SKU-34375" in r[0][1],r)
+# simultaneous
+r=run_pair("9203",payload_url("9203",text="ata ase"),
+           payload_url("9203",url="https://e/green.jpg"),delay=0)
+check("round4 simultaneous single",len(r)==1,r)
+r=run_pair("9204",payload_url("9204",url="https://e/green.jpg"),
+           payload_url("9204",text="ata ase"),delay=0)
+check("round4 simultaneous image-first single",len(r)==1,r)
+# caption during slow search + next picture registers meanwhile:
+# each picture one reply, caption none, answered flag not stolen
+bot.RECENT_IMAGES.pop("9205",None); bot._IMAGE_STATES.pop("9205",None)
+bot.RECENT_TRIGGERS.clear(); _before=len(SENT)
+_ts=[_th.Thread(target=lambda: send(payload_url("9205",url="https://e/a.jpg")))]
+_ts[0].start(); time.sleep(0.3)
+_ts.append(_th.Thread(target=lambda: send(payload_url("9205",text="ata ase")))); _ts[1].start()
+time.sleep(0.3)
+_ts.append(_th.Thread(target=lambda: send(payload_url("9205",url="https://e/grid.jpg")))); _ts[2].start()
+for t in _ts: t.join()
+r=SENT[_before:]
+check("round4 slow+caption+next picture two singles",
+      len(r)==2 and "SKU-34375" in r[0][1] and "SKU-34696" in r[1][1],r)
+# webhook retry same mid during slow search
+bot.RECENT_IMAGES.pop("9206",None); bot._IMAGE_STATES.pop("9206",None)
+bot.RECENT_TRIGGERS.clear(); _before=len(SENT)
+_p=payload_url("9206",url="https://e/a.jpg",mid="retry-mid-1")
+_ts=[_th.Thread(target=lambda: send(_p)),_th.Thread(target=lambda: send(_p))]
+for t in _ts: t.start()
+for t in _ts: t.join()
+r=SENT[_before:]
+check("round4 webhook retry same mid single",len(r)==1,r)
+# stale answered followup, no new picture: ask-photo, never product
+bot.FOLLOWUP_WAIT_SECONDS=1
+bot.RECENT_IMAGES["9207"]={"bytes":b"x","mime":"image/jpeg","url":"https://e/grid.jpg",
+    "caption":"","at":time.time()-700,"answered_at":time.time()-650,"seq":0,
+    "mid":"old7","state":"answered","claimed_by":"old7"}
+bot.RECENT_TRIGGERS.clear(); r=send(payload_url("9207",text="ata ase"))
+check("round4 stale followup asks photo no stale product",
+      len(r)==1 and "ছবিটা আবার পাঠাবেন" in r[0][1] and "SKU-" not in r[0][1],r)
+bot.build_reply=_orig_build; bot.FOLLOWUP_WAIT_SECONDS=90
+
 print(f"\n{total[0]} checks, {len(fails)} failures")
 sys.exit(1 if fails else 0)

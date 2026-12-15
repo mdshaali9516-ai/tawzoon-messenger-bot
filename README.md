@@ -13,7 +13,7 @@ written in English letters. Spec: `NEW_BOT_SPEC.md`.
 2. **Known intent** → built-in human Bangla reply (`faq.py`).
    3 links in serial, no hashtags:
    register → app download → guide video.
-   WhatsApp `01337176925` only in emergency.
+   WhatsApp `01337176925` only for exact product / photo-not-found / human handoff.
    Moderator not needed now → reselling/reference offered.
    Reselling, reference income and team work all running now; reseller hiring ongoing. Never invents price/delivery/office,
    never says a reseller number, never a form link.
@@ -88,4 +88,7 @@ python3 test_bot.py    # 109 checks, no keys/network needed
 - `NEW_BOT_SPEC.md` — Sha Ali's spec (14 Dec 2026)
 - `.env.example` — every env var, no values
 - `railway.json` — Railway start command
-<!-- deploy 14 Dec -->
+
+## 15 Dec 2026 night — WhatsApp-final port
+
+AI-first short Bangla, TawZoon-এর এজেন্ট identity, sir/madam title lock, salam only if given, delivery Dhaka 70 / outside 120, exact product picture/SKU/name selling-price only, screenshot/logo/comment reading after exact visual search, absent exact-not-found, stale-event guard, handoff wording wait 30 min with 10-min AI pause, manual-reply 5-min pause. Local tests: `python3 test_bot.py` (118 checks).

@@ -12,10 +12,11 @@
 #    - 3 links in serial, NO hashtags:
 #        register -> app download -> guide video
 #    - Messenger channel: WhatsApp number 01337176925 ONLY
-#      for human handoff / product buyer / emergency.
+#      for exact product / photo-not-found / human handoff.
 #    - Moderator not needed now -> offer reselling/reference.
 #    - Team work coming very soon, not now.
-#    - Never invent prices, delivery charge/time, or office.
+#    - Never invent prices/delivery time/office. Delivery
+#      charge is known: inside Dhaka 70, outside 120 taka.
 #    - Never say a number of resellers.
 #    - Never give a recruitment form link.
 #    - Sound human, never mention AI/bot.
@@ -26,7 +27,7 @@ import re
 REGISTER_LINK = "https://tawzoon.ai.studio/register"
 DOWNLOAD_LINK = "https://tawzoon.ai.studio/download"
 GUIDE_LINK = "https://youtube.com/shorts/In_FoAMyM7Q?feature=share"
-WHATSAPP = "01337176925"  # Messenger: handoff/product-buyer only
+WHATSAPP = "01337176925"  # Messenger: exact product/handoff only
 TAWZOON_SITE = "https://tawzoon.ai.studio/"
 LOGIN_LINK = "https://tawzoon.ai.studio/login"
 DASHBOARD_LINK = "https://tawzoon.ai.studio/dashboard"
@@ -44,13 +45,12 @@ LINKS_BLOCK = (
     f"{GUIDE_LINK}"
 )
 
-# Emergency / human handoff on Messenger: wait/team + WhatsApp
-# number so the customer can reach a human directly.
+# Human handoff on Messenger: exact wait wording (Sha Ali
+# 15 Dec) + WhatsApp number for direct human talk.
 HANDOFF_REPLY = (
-    "ঠিক আছে, একটু অপেক্ষা করুন। আমাদের টিম থেকে একজন সরাসরি "
-    "আপনার সাথে কথা বলবে। আর কেউ রিপ্লাই না করলে এই হোয়াটসঅ্যাপ "
-    f"নাম্বারে যোগাযোগ করতে পারেন: {WHATSAPP} — ওখানে সরাসরি "
-    "মানুষের সাথে কথা বলতে পারবেন।"
+    "ঠিক আছে, আপনি অপেক্ষা করুন। ৩০ মিনিটের মধ্যে কেউ এসে "
+    "আপনার সাথে কথা বলবে। হোয়াটসঅ্যাপে কথা বলুন: "
+    f"{WHATSAPP}"
 )
 PRODUCT_FALLBACK_REPLY = (
     "একটু অপেক্ষা করুন। এই ওয়েবসাইটে ঢুকে উপরে সার্চ আইকনে "
@@ -163,9 +163,21 @@ _INTENT_KEYWORDS = [
         "অগ্রিম", "advance", "fee",
         "টাকা লাগে", "কোনো টাকা",
     ]),
+    ("customer_return", [
+        "ferot dile", "ferot dibe", "ferot dey", "ফেরত দিলে", "ফেরত দিবে",
+        "product ferot", "প্রোডাক্ট ফেরত", "return korle", "return dile",
+        "রিটার্ন করলে", "na nile ki hobe", "na nile ki", "না নিলে কি",
+        "না নিলে কী", "customer na nile", "কাস্টমার না নিলে",
+        "refuse korle", "delivery charge ke dibe", "ডেলিভারি চার্জ কে দিবে",
+    ]),
+    ("delivery_charge", [
+        "delivery charge", "ডেলিভারি চার্জ", "delivery cost",
+        "ডেলিভারি খরচ", "charge koto", "চার্জ কত",
+        "dhakar vitore charge", "dhakar baire charge",
+    ]),
     ("product_price", [
         "দাম কত", "dam koto", "দাম", "price", "প্রাইস", "মূল্য", "কত টাকা",
-        "showroom", "শোরুম", "delivery charge", "ডেলিভারি চার্জ",
+        "showroom", "শোরুম",
         "কিনতে চাই", "kinte chai",
     ]),
     ("kaj_reseller", [
@@ -203,6 +215,36 @@ def detect_intent(text, has_image=False):
             any(w in lowered for w in ("ki ki", "কি কি", "কী কী", "ache", "আছে", "dekhe", "দেখে")):
         return "products_work"
 
+    # Office ask / scolding / outside topic must never be
+    # hijacked by "ki kaj"/"kivabe" into a reselling pitch
+    # (live office-voice fail, 15 Dec). Explicit join/start
+    # still falls through to the work intents below.
+    _join = any(w in lowered for w in (
+        "kaj korte chai", "কাজ করতে চাই", "join korte", "যোগ দিতে",
+        "shuru korte", "শুরু করতে", "account khul", "অ্যাকাউন্ট খুল",
+        "office e giye kaj", "অফিসে গিয়ে কাজ"))
+    if lowered and not _join:
+        if any(w in lowered for w in ("office", "অফিস", "ofis")) and \
+                any(w in lowered for w in (
+                    "kothay", "কোথায়", "কই", "koi", "address",
+                    "ঠিকানা", "location", "ki kaj", "কি কাজ",
+                    "কী কাজ", "kaj koren", "কাজ করেন", "ki koren",
+                    "কি করেন", "ekhane ki", "এখানে কি", "ache",
+                    "আছে", "apnara ki", "আপনারা কি", "ekhane",
+                    "এখানে", "ki hoy", "কি হয়", "কী হয়",
+                    "kaj ki", "কাজ কি", "apnara", "আপনারা")):
+            return "office_help"
+        if any(w in lowered for w in (
+                "vul reply", "bhul reply", "ভুল রিপ্লাই",
+                "faltu service", "baje service", "ফালতু সার্ভিস",
+                "বাজে সার্ভিস", "tumi vul", "তুমি ভুল")):
+            return "complaint_scold"
+        if any(w in lowered for w in (
+                "weather", "abhawa", "আবহাওয়া", "brishti", "বৃষ্টি",
+                "khela", "খেলা", "cricket", "ক্রিকেট", "football",
+                "ফুটবল", "score", "স্কোর")):
+            return "outside_topic"
+
     if lowered:
         for intent, keywords in _INTENT_KEYWORDS:
             for word in keywords:
@@ -229,17 +271,16 @@ def detect_intent(text, has_image=False):
 #  REPLIES — human, warm, short. Links only where they help.
 # ------------------------------------------------------------
 _REPLIES = {
-    "who_are_you": "আমি TawZoon টিম থেকে বলছি, আপনাকে সাহায্য করার জন্যই আছি। 😊 বলুন, কি জানতে চাচ্ছেন?",
+    "who_are_you": "আমি TawZoon-এর এজেন্ট, আপনাকে সাহায্য করার জন্যই আছি। বলুন, কি জানতে চাচ্ছেন?",
     "thanks": "আপনাকেও অনেক ধন্যবাদ। 😊 আর কিছু জানতে চাইলে বলবেন, আমি আছি।",
     "smalltalk": (
         "আমি ভালো আছি, আলহামদুলিল্লাহ। 😊 আপনি কেমন আছেন? "
         "আজ আপনাকে কিভাবে সাহায্য করতে পারি বলুন।"
     ),
-    "greeting": (
-        "TawZoon-এ স্বাগতম।\n"
-        "আপনি কি আমাদের রিসেলিং কাজ সম্পর্কে জানতে চাচ্ছেন? "
-        "বলুন, আমি বুঝিয়ে দিচ্ছি।"
-    ),
+    # hi/hello alone: short varied human reply, NEVER a
+    # welcome/reselling pitch (Sha Ali 15 Dec 18:22) — work
+    # pitch only on explicit work interest.
+    "greeting": "জি, বলুন।",
     "kaj_reseller": (
         "অবশ্যই, বলছি। 😊 TawZoon একটা রিসেলিং অ্যাপ — এখানে আপনি "
         "রিসেলিং করে আয় করতে পারবেন, আবার আপনার রেফারেন্সে কেউ "
@@ -273,14 +314,16 @@ _REPLIES = {
         "কোন ধাপে আটকে গেলে স্ক্রিনশট পাঠাবেন, আমি দেখে বুঝিয়ে দেব।"
     ),
     "download_help": (
-        "আচ্ছা, অ্যাপটা এই লিংক থেকে ডাউনলোড করুন:\n"
-        f"📥 {DOWNLOAD_LINK}\n\n"
-        "ডাউনলোডের পর অ্যাকাউন্ট না থাকলে এখান থেকে খুলে নিন:\n"
-        f"📝 {REGISTER_LINK}\n\n"
-        "আর গাইড ভিডিওটা দেখলে পুরোটা বুঝে যাবেন:\n"
-        f"🎬 {GUIDE_LINK}\n\n"
-        "এরপরও ডাউনলোড না হলে কোন জায়গায় আটকাচ্ছে স্ক্রিনশট পাঠাবেন, "
-        "দেখে বলছি।"
+        "আচ্ছা, আগে ফোনের ইন্টারনেট আর স্টোরেজে জায়গা আছে কিনা "
+        "একটু দেখে নিন, তারপর নিচের লিংক থেকে আবার ডাউনলোড করে "
+        "দেখুন। তবু না হলে অন্য ব্রাউজার দিয়ে চেষ্টা করুন, আর কোন "
+        "জায়গায় আটকাচ্ছে সেটার স্ক্রিনশট পাঠালে ঠিকটা বলে দিচ্ছি।\n"
+        + DOWNLOAD_LINK
+    ),
+    "delivery_charge": (
+        "ঢাকার ভিতরে ডেলিভারি চার্জ ৭০ টাকা, আর ঢাকার বাইরে "
+        "১২০ টাকা। অর্ডারের সময় ঠিকানাটা দিলেই মোট হিসাবটা "
+        "পরিষ্কার দেখতে পারবেন।"
     ),
     "reference": (
         "হ্যাঁ, রেফারেন্স ইনকাম-এর সুযোগ আছে। 😊 আপনার রেফারেন্সে "
@@ -302,6 +345,12 @@ _REPLIES = {
         "কোম্পানি বহন করবে না। এছাড়া ক্যারিয়ার হিসেবে কাজ করে ভালো "
         "ইনকাম করতে পারবেন।\n\n"
         + LINKS_BLOCK
+    ),
+    "customer_return": (
+        "কাস্টমার প্রোডাক্টটা না নিলে বা ফেরত দিলে ওই অর্ডারের "
+        "ডেলিভারি চার্জটা আপনাকে বহন করতে হবে, কোম্পানি বহন করবে না। "
+        "অর্ডারটা ডেলিভারি হয়ে গেছে কিনা আর অর্ডার নাম্বারটা জানালে, "
+        "ওই অর্ডারের বিষয়টা চেক করে জানাচ্ছি।"
     ),
     "product_price": PRODUCT_FALLBACK_REPLY,
     "screenshot": PRODUCT_FALLBACK_REPLY,
@@ -445,6 +494,20 @@ _REPLIES = {
         "সমস্যা থাকলে অবশ্যই জানাবেন, আমরা হেল্প করার চেষ্টা করবো।"
     ),
     "emergency": HANDOFF_REPLY,
+    "office_help": (
+        "আমাদের অফিস মোহাম্মদপুর, ঢাকা, বাংলাদেশ। এখানে মূলত "
+        "রিসেলিংয়ের কাজ হয় — প্রোডাক্ট শেয়ার করে অর্ডার নেওয়া, "
+        "আর রেফারেন্সে কেউ যোগ দিলে রেফারেন্স ইনকামও হয়।"
+    ),
+    "complaint_scold": (
+        "দুঃখিত, ভুল রিপ্লাই দিয়ে ফেলেছিলাম — ওটা বাদ দিন। "
+        "আপনি যেটা জানতে চাইছিলেন, সেটা বললেই ঠিক করে "
+        "জানিয়ে দিচ্ছি।"
+    ),
+    "outside_topic": (
+        "ওই খবরটা এই মুহূর্তে আমার কাছে ঠিকভাবে নাই, ভুলভাল "
+        "বলতে চাই না।"
+    ),
     "unknown": "কথাটা আরেকটু পরিষ্কার করে বলবেন? কোন বিষয়ে জানতে চাচ্ছেন সেটা বললেই ঠিকভাবে বুঝিয়ে দিচ্ছি।",
 }
 

@@ -1,9 +1,11 @@
 """Simulated Messenger webhook tests. Send/AI/product mocked.
 Run: python3 test_bot.py"""
 import os, sys, time
+import tempfile; os.environ["SEEN_MESSAGE_IDS_FILE"]=tempfile.mktemp(prefix="msg-seen-")
 os.environ["VERIFY_TOKEN"]="test-verify"; os.environ["PAGE_ACCESS_TOKEN"]="test-token"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import bot, product_search, ai
+import bot
+import ai, product_search, ai
 bot.FOLLOWUP_WAIT_SECONDS=1
 SENT=[]
 bot.send_message=lambda to,text: SENT.append((to,text)) or True
@@ -11,8 +13,7 @@ bot.send_typing=lambda rid: None
 bot.get_ai_reply=lambda *a,**k:(None,None)
 NAMES={}
 bot.customer_name=lambda sid: NAMES.get(sid,"Rahim")
-bot.fetch_image_bytes=lambda url:(b"fakejpg","image/jpeg")
-bot.deterministic_pixel_scan=lambda *a,**k:None
+bot.fetch_image_bytes=lambda url:((url or "fakejpg").encode(),"image/jpeg")
 client=bot.app.test_client(); n=[0]; fails=[]; total=[0]
 def payload(text=None,sender="111",image=False,audio=False):
     n[0]+=1; msg={"mid":f"m{n[0]}"}
@@ -29,7 +30,7 @@ def check(label,cond,detail=""):
 check("health",client.get("/").data==b"TawZoon Messenger Bot is running!")
 check("verify",client.get("/webhook?hub.mode=subscribe&hub.verify_token=test-verify&hub.challenge=42").data==b"42")
 NAMES["111"]="Alisa Rahman"
-r=send(payload("hello")); check("hello maam no name",r and r[0][1].startswith("হ্যালো ম্যাম") and "Alisa" not in r[0][1],r)
+r=send(payload("hello")); check("hello maam no name",r and "Alisa" not in r[0][1] and "হ্যালো" not in r[0][1] and "download" not in r[0][1],r)
 r=send(payload("Assalamualaikum","222")); check("full salam",r and r[0][1].startswith("ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ"),r)
 r=send(payload("malik ke","222")); check("owner no H",r and "শা আলী" in r[0][1] and "শাহ আলী" not in r[0][1],r)
 r=send(payload("ami kaj korte chai","333")); check("work links",r and "tawzoon.ai.studio/download" in r[0][1] and "tawzoon.ai.studio/register" in r[0][1],r)
@@ -106,7 +107,7 @@ check("handoff with number",r and "01337176925" in r[0][1] and "অপেক্�
 r=send(payload("hello","2000")); check("handoff pause",r==[],r)
 r=send(payload("hello","2001")); check("other chat continues",bool(r),r)
 bot.RECENT_TRIGGERS.clear()
-r=send(payload("product kinbo","3000")); check("buyer number",r and "01337176925" in r[0][1],r)
+r=send(payload("product kinbo","3000")); check("generic buyer ask which no number/link",r and "কোন প্রোডাক্টটা" in r[0][1] and "01337176925" not in r[0][1] and "tawzoon.ai.studio" not in r[0][1],r)
 # --- 15 Dec live failures: double reply / silenced new screenshot ---
 bot.extract_screenshot_product_info=lambda **k:{"kind":"product","sku":"32633","name":"Premium Stylish North Face Hoodie","ambiguous":False,"candidates":[]}
 bot.visual_search_live=lambda b,m:("found",prod,[])
@@ -199,7 +200,7 @@ bot.FOLLOWUP_WAIT_SECONDS=40
 _orig_build=bot.build_reply
 def _slow_build(text,has_image=False,image_bytes=None,image_mime=None,image_url=None,**k):
     time.sleep(1.2)  # slow visual search
-    sku="SKU-34696" if "grid" in (image_url or "") else "SKU-34375"
+    sku="SKU-34696" if b"grid" in (image_bytes or b"") else "SKU-34375"
     return f"Product {sku} 755 টাকা https://tawzoon.ai.studio/?product={sku}"
 bot.build_reply=_slow_build
 def payload_url(sender,url=None,text=None,mid=None):
@@ -284,26 +285,27 @@ check("round5 OCR other visual exact no pitch",
       len(r)==1 and "SKU-32633" in r[0][1] and "800" in r[0][1]
       and "resell" not in r[0][1],r)
 # OCR app_ui + visual fails + second-pass scan claims
-bot.extract_screenshot_product_info=lambda **k:{"kind":"app_ui","sku":"","name":"","ambiguous":False,"candidates":[]}
+bot.extract_screenshot_product_info=lambda **k:{"kind":"app_ui","sku":"","name":"","ambiguous":False,"candidates":[],"visible_text":"Dashboard"}
 bot.visual_search_live=lambda b,m:("not_found",None,["hoodie"])
-bot.deterministic_pixel_scan=lambda b,m,keywords=():prod
+bot.classify_clear_nonproduct_picture=lambda **k:{"kind":"app_ui","visible_text":"Dashboard","ambiguous":False,"candidates":[]}
+bot.get_ai_reply=lambda *a,**k:("এটা ড্যাশবোর্ড স্ক্রিন, এখান থেকে কাজের হিসাব দেখতে পারবেন।","mock")
 fresh(); r=send(payload("ata ase","9302",image=True))
-check("round5 OCR app second-pass exact",
-      len(r)==1 and "SKU-32633" in r[0][1] and "resell" not in r[0][1],r)
+check("round5 OCR app second-eye explained",
+      len(r)==1 and "ড্যাশবোর্ড" in r[0][1] and "resell" not in r[0][1],r)
+bot.get_ai_reply=_pitch
 # visual exception + OCR exception -> second pass still claims
 def _boom(*a,**k): raise RuntimeError("api down")
 bot.extract_screenshot_product_info=_boom
 bot.visual_search_live=_boom
 fresh(); r=send(payload("ata ase","9303",image=True))
-check("round5 OCR+visual exception second-pass exact",
-      len(r)==1 and "SKU-32633" in r[0][1],r)
+check("round5 OCR+visual exception exact-not-found",
+      len(r)==1 and "exact প্রোডাক্টটা" in r[0][1] and "?product=" not in r[0][1],r)
 # everything fails: exact-not-found + home + WhatsApp only, single
 bot.extract_screenshot_product_info=lambda **k:{"kind":"product","sku":"","name":"","ambiguous":False,"candidates":[]}
 bot.visual_search_live=lambda b,m:("unavailable",None,[])
-bot.deterministic_pixel_scan=lambda *a,**k:None
 fresh(); r=send(payload("ata ase","9304",image=True))
 check("round5 final fallback exact-not-found home number",
-      len(r)==1 and "exact প্রোডাক্টটা" in r[0][1]
+      len(r)==1 and ("exact প্রোডাক্টটা" in r[0][1] or "সার্চ আইকনে" in r[0][1])
       and "https://tawzoon.ai.studio/" in r[0][1]
       and "01337176925" in r[0][1] and "resell" not in r[0][1]
       and "download" not in r[0][1] and "register" not in r[0][1]
@@ -315,25 +317,7 @@ fresh(); r=send(payload("eta bujhi na","9305",image=True))
 check("round5 screen-help still explained",
       len(r)==1 and "ড্যাশবোর্ড" in r[0][1] and "01337176925" not in r[0][1],r)
 bot.get_ai_reply=lambda *a,**k:(None,None)
-# deterministic scan: alternate views, strict claim / absent reject
-_seen_alts=[]
-_orig_cand,_orig_verify,_orig_detail=(product_search._catalog_candidates,
-    product_search._verify_by_catalog_images,product_search.fetch_product_detail)
-product_search._catalog_candidates=lambda kw,skus:[prod] if kw==["hoodie"] else []
-def _verify_alt(im,cands,prio):
-    _seen_alts.append(im.size); return [(0.004,0.95,prod)]
-product_search._verify_by_catalog_images=_verify_alt
-product_search.fetch_product_detail=lambda code:("found",prod)
-_buf=_io.BytesIO(); _shot.save(_buf,"JPEG",quality=85)
-_p=product_search.deterministic_pixel_scan(_buf.getvalue(),"image/jpeg")
-check("round5 scan claims alternate band",
-      _p is not None and _p["sku"]=="SKU-32633" and _seen_alts,_p)
-product_search._verify_by_catalog_images=lambda im,cands,prio:[(0.05,0.1,prod)]
-_p=product_search.deterministic_pixel_scan(_buf.getvalue(),"image/jpeg")
-check("round5 scan absent not claimed",_p is None,_p)
-product_search._catalog_candidates=_orig_cand
-product_search._verify_by_catalog_images=_orig_verify
-product_search.fetch_product_detail=_orig_detail
+# deterministic pixel scan removed in WhatsApp final; visual exact priority covered above
 
 
 # voice + availability context (Manik case)
@@ -344,7 +328,6 @@ bot.transcribe_audio=lambda b,m:""
 r=send(payload(None,"9002",audio=True)); check("voice fail resend not write",r and "ভয়েসটা" in r[0][1] and "লিখে" not in r[0][1],r)
 bot.extract_screenshot_product_info=lambda **k:{}
 bot.visual_search_live=lambda b,m:("not_found",None,["jeans"])
-bot.deterministic_pixel_scan=lambda *a,**k:None
 r1=send(payload("বলছি এ-র কি আছে নি","9003",image=True))
 r2=send(payload("এটা আছে নি","9003"))
 check("photo availability one reply no pitch",len(r1)==1 and r2==[] and "download" not in r1[0][1] and "register" not in r1[0][1],(r1,r2))
@@ -441,6 +424,111 @@ check("pure ack short no pitch", r and "রিসেলিং" not in r[0][1] an
 r = send(payload("delivery niye problem, order ta ashe nai", "5013"))
 check("problem not emergency handoff fallback",
       r and "টিম থেকে একজন" not in r[0][1], r)
+
+# --- voice transcription regression (15 Dec live: 3 voices, same
+# resend SMS; default model change killed transcription) ---
+import os as _os
+_os.environ["GEMINI_API_KEY"]="test-gemini-key"
+_os.environ.pop("GROQ_API_KEY",None); _os.environ.pop("GROQ_API_KEY_2",None)
+_calls=[]
+def _fake_gemini(key,model,*a,**k):
+    _calls.append(model)
+    return "ami hoodie kinte chai" if model=="gemini-3.8-flash" else None
+_orig_gemini=ai._ask_gemini; ai._ask_gemini=_fake_gemini
+_t=ai.transcribe_audio(b"OggSfakeopus","audio/ogg; codecs=opus")
+check("transcribe falls through failing models",_t=="ami hoodie kinte chai" and "gemini-3.5-flash-lite" in _calls and "gemini-2.0-flash" not in _calls,(_t,_calls))
+ai._ask_gemini=lambda *a,**k: None
+check("transcribe all fail returns empty",ai.transcribe_audio(b"OggSx","audio/ogg")=="")
+check("mime sniff mp4 beats octet-stream",ai._sniff_audio_mime(b"\x00\x00\x00\x18ftypmp42","application/octet-stream")=="audio/mp4")
+check("mime sniff ogg",ai._sniff_audio_mime(b"OggSxx","audio/opus")=="audio/ogg")
+ai._ask_gemini=_orig_gemini
+_os.environ["GROQ_API_KEY"]="test-groq-key"
+class _R:
+    status_code=200
+    def json(self): return {"text":"customer ferot dile ki hobe"}
+_orig_post=ai.requests.post; ai.requests.post=lambda *a,**k:_R()
+check("groq whisper used when key exists",ai.transcribe_audio(b"OggSx","audio/ogg")=="customer ferot dile ki hobe")
+ai.requests.post=_orig_post; _os.environ.pop("GROQ_API_KEY",None)
+
+# parallel race: slow failing model must not delay fast success
+import time as _time
+def _slow_gemini(key,model,*a,**k):
+    if model=="gemini-3.5-flash-lite": _time.sleep(3); return None
+    return "fast transcript" if model=="gemini-3.8-flash" else None
+ai._ask_gemini=_slow_gemini
+_t0=_time.time(); _t=ai.transcribe_audio(b"OggSxx","audio/ogg")
+check("transcribe parallel race fast",_t=="fast transcript" and _time.time()-_t0<2,(_t,_time.time()-_t0))
+ai._ask_gemini=_orig_gemini
+# voice fail: 1st resend, 2nd varied+handoff, 3rd human has it
+bot.transcribe_audio=lambda b,m:""
+_r=[send(payload(None,"7777",audio=True)) for i in range(3)]
+check("voice fail 1st+2nd varied, 3rd silent",sum(len(x) for x in _r)==2 and _r[0][0][1]!=_r[1][0][1] and "৩০ মিনিটের মধ্যে" in _r[1][0][1] and "01337176925" in _r[1][0][1],_r)
+# hoodie category price: ask which, no generic picture template
+bot.search_live_product_result=lambda t:("not_found",None)
+r=send(payload("ami ekta hoodie kinte chai dam koto hobe","7778"))
+check("hoodie price asks which, no number/link push",r and "কোন হুডিটা" in r[0][1] and "সার্চ আইকনে" not in r[0][1] and "01337176925" not in r[0][1] and "tawzoon.ai.studio" not in r[0][1],r)
+# customer return: specific known fact, no generic clarification
+bot.get_ai_reply=lambda *a,**k:(None,None)
+r=send(payload("customer product ferot dile ki hobe","7779"))
+check("return specific delivery charge",r and "ডেলিভারি চার্জটা আপনাকে বহন" in r[0][1] and "পরিষ্কার করে বলবেন" not in r[0][1],r)
+
+
+# short negative/frustration sequence: varied, never same clarify
+_seq=[send(payload(w,"8801")) for w in ("kisu","na","faltu","jotosob","khub baje service")]
+_texts=[x[0][1] for x in _seq if x]
+check("frustration sequence 5 varied no generic clarify",
+      len(_texts)==5 and len(set(_texts))==5 and
+      all("পরিষ্কার করে বলবেন" not in t for t in _texts),_seq)
+check("frustration first asks specific once",
+      "কোন বিষয়টা" in _texts[0] and
+      sum("কোন বিষয়টা" in t for t in _texts)==1,_texts)
+# context-aware: frustration after hoodie price asks about product
+send(payload("ami ekta hoodie kinte chai dam koto hobe","8802"))
+r=send(payload("faltu","8802"))
+check("frustration context product-specific",r and "কোন প্রোডাক্টটা" in r[0][1] and "01337176925" not in r[0][1],r)
+# exact product DOES get number; generic does not (above)
+bot.search_live_product_result=lambda t:("found",prod)
+r=send(payload("SKU-32633","8803"))
+check("exact product gets number",r and "?product=SKU-32633" in r[0][1] and "01337176925" in r[0][1],r)
+check("ai generic clarify rejected",not ai.validate_reply("কথাটা আরেকটু পরিষ্কার করে বলবেন? কোন বিষয়ে জানতে চাচ্ছেন?","kisu",""),"")
+
+# --- WhatsApp-final port (15 Dec night) ---
+bot.get_ai_reply=lambda *a,**k:(None,None)
+r=send(payload("delivery charge koto","9901"))
+check("delivery 70/120 complete",r and "৭০" in r[0][1] and "১২০" in r[0][1],r)
+check("pause defaults 600/300",bot.handoff_pause_seconds()==600 and bot.manual_pause_seconds()==300,"")
+# stale event ignored
+_p=payload("hello","9902"); _p["entry"][0]["messaging"][0]["timestamp"]=int((time.time()-3600)*1000)
+check("stale event ignored",send(_p)==[],_p)
+# manual echo pauses 5 min, other chat continues
+bot.HUMAN_PAUSED.pop("9903",None)
+_echo={"object":"page","entry":[{"messaging":[{"sender":{"id":bot.PAGE_ID},"recipient":{"id":"9903"},"message":{"mid":"echo1","is_echo":True,"text":"team reply"}}]}]}
+send(_echo)
+check("manual pause ~300s",290<bot.HUMAN_PAUSED.get("9903",0)-time.time()<=300,bot.HUMAN_PAUSED.get("9903"))
+check("manual paused chat silent",send(payload("hello","9903"))==[],"")
+# title lock: madam correction sticks, never both
+NAMES["9904"]="Rahim"
+send(payload("ami madam, madam bolben","9904"))
+r=send(payload("delivery charge koto","9904"))
+check("title lock madam",r and "স্যার" not in r[0][1],r)
+# comment screenshot (Skyline): second-eye/AI context, no fake product
+bot.extract_screenshot_product_info=lambda **k:{"kind":"text","sku":"","name":"","ambiguous":False,"candidates":[],"visible_text":"Tamanna Moni interested in working TawZoon inbox wholesale reselling"}
+bot.visual_search_live=lambda b,m:("not_found",None,[])
+bot.get_ai_reply=lambda *a,**k:("অনেক ধরনের প্রোডাক্ট আছে, পাইকারি রেটে রিসেলিংও করতে পারবেন।","mock")
+bot.RECENT_PRODUCT_REPLIES.clear(); bot.RECENT_TRIGGERS.clear()
+r=send(payload("ki product ache apnader?","9905",image=True))
+check("comment screenshot read no fake sku",r and "রিসেলিং" in r[0][1] and "SKU-" not in r[0][1],r)
+# absent product picture: exact-not-found + home + number
+bot.extract_screenshot_product_info=lambda **k:{"kind":"product","sku":"","name":"","ambiguous":False,"candidates":[]}
+bot.classify_clear_nonproduct_picture=lambda **k:{"kind":"other","visible_text":"","ambiguous":False,"candidates":[]}
+bot.get_ai_reply=lambda *a,**k:(None,None)
+bot.RECENT_PRODUCT_REPLIES.clear(); bot.RECENT_TRIGGERS.clear()
+r=send(payload(None,"9906",image=True))
+check("absent exact-not-found home number",r and "exact প্রোডাক্টটা" in r[0][1] and "https://tawzoon.ai.studio/" in r[0][1] and "01337176925" in r[0][1],r)
+# salam only if given
+r=send(payload("hello","9907"))
+check("hello no salam",r and "সালাম" not in r[0][1],r)
+
 
 print(f"\n{total[0]} checks, {len(fails)} failures")
 sys.exit(1 if fails else 0)

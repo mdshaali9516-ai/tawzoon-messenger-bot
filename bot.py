@@ -4,18 +4,21 @@
 #  Difference: Messenger DOES give WhatsApp 01337176925 for
 #  human handoff / product buyer. Secrets env only.
 # ============================================================
-import hashlib, hmac, os, re, sys, threading, time
+import hashlib, hmac, os, re, sys, tempfile, threading, time
 from collections import deque
 import requests
 from dotenv import load_dotenv
 from flask import Flask, request
-from ai import get_ai_reply, extract_screenshot_product_info, transcribe_audio
+from ai import (get_ai_reply, extract_screenshot_product_info,
+                classify_clear_nonproduct_picture, transcribe_audio,
+                DELIVERY_CHARGE_REPLY, _delivery_charge_ask,
+                _delivery_charge_complete)
 from product_search import (EXACT_NOT_FOUND_REPLY,
     FALLBACK_REPLY as PRODUCT_FALLBACK, INVALID_SKU_REPLY,
     extract_sku, format_product_reply, is_likely_product_query,
     normalize, search_live_product, search_live_product_result,
-    visual_search_live, fetch_catalog, deterministic_pixel_scan)
-from faq import detect_intent, intent_reply, faq_reply, LINKS_BLOCK
+    visual_search_live, fetch_catalog)
+from faq import detect_intent, intent_reply, LINKS_BLOCK, HANDOFF_REPLY
 load_dotenv()
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "")
 PAGE_ACCESS_TOKEN = os.getenv("PAGE_ACCESS_TOKEN", "")
@@ -24,7 +27,46 @@ PORT = int(os.getenv("PORT", "5000"))
 PAGE_ID = "370627092795447"
 SEND_API_URL = "https://graph.facebook.com/v21.0/me/messages"
 WHATSAPP_NUMBER = "01337176925"
-SEEN_MESSAGE_IDS = deque(maxlen=500)
+# Pause rule (Sha Ali 15 Dec, ported from WhatsApp final):
+# handoff wording says wait 30 min, AI resumes after 10 min;
+# team manual reply pauses AI 5 min after last manual echo.
+# Per chat; other chats continue. Env overrides for live test.
+HUMAN_HANDOFF_PAUSED = {}
+ANNOYANCE_WINDOW_SECONDS = 600
+ANNOYANCE_EVENTS = {}
+def _pause_seconds(env_name, default):
+    raw=(os.getenv(env_name) or "").strip()
+    if not raw: return default
+    try: seconds=int(float(raw))
+    except (TypeError,ValueError): return default
+    return min(seconds,24*60*60) if seconds>0 else default
+def handoff_pause_seconds(): return _pause_seconds("HANDOFF_PAUSE_SECONDS",600)
+def manual_pause_seconds(): return _pause_seconds("MANUAL_PAUSE_SECONDS",300)
+HANDOFF_PAUSE_SECONDS=handoff_pause_seconds()
+MANUAL_PAUSE_SECONDS=manual_pause_seconds()
+# Stale webhook replay guard (Messenger event timestamp ms):
+# ignore customer events older than 10 min entirely.
+STALE_MESSAGE_SECONDS_DEFAULT=600
+def stale_message_seconds():
+    raw=(os.getenv("STALE_MESSAGE_SECONDS") or "").strip()
+    if not raw: return STALE_MESSAGE_SECONDS_DEFAULT
+    try: seconds=int(float(raw))
+    except (TypeError,ValueError): return STALE_MESSAGE_SECONDS_DEFAULT
+    return min(seconds,24*60*60) if seconds>0 else STALE_MESSAGE_SECONDS_DEFAULT
+def _is_stale_event(event, now=None):
+    try: ts=float((event or {}).get("timestamp"))/1000.0
+    except (TypeError,ValueError): return False
+    return ts>0 and (now or time.time())-ts>stale_message_seconds()
+_SEEN_SET=set()
+SEEN_IDS_FILE=os.getenv("SEEN_MESSAGE_IDS_FILE",os.path.join(tempfile.gettempdir(),"tawzoon-messenger-seen-ids.txt"))
+def _load_seen_ids():
+    try:
+        with open(SEEN_IDS_FILE,encoding="utf-8") as fh:
+            ids=[ln.strip() for ln in fh if ln.strip()]
+    except OSError: return
+    for mid in ids[-5000:]:
+        SEEN_MESSAGE_IDS.append(mid); _SEEN_SET.add(mid)
+SEEN_MESSAGE_IDS = deque(maxlen=5000)
 HUMAN_PAUSED = {}
 LINKS_SENT = set()
 RECENT_IMAGES = {}
@@ -44,11 +86,20 @@ PRODUCT_REPLY_DEDUPE_TTL = 120
 _SENDER_LOCKS = {}
 _SENDER_LOCKS_GUARD = threading.Lock()
 app = Flask(__name__)
+_load_seen_ids()
 
 def already_seen(mid):
-    # Atomic: Meta retries a slow webhook in a parallel thread;
-    # check-and-mark must not race or the retry double-replies.
     if not mid: return False
+    mid=str(mid)
+    with _STATE_LOCK:
+        if mid in _SEEN_SET: return True
+        if len(SEEN_MESSAGE_IDS)==SEEN_MESSAGE_IDS.maxlen:
+            _SEEN_SET.discard(SEEN_MESSAGE_IDS[0])
+        SEEN_MESSAGE_IDS.append(mid); _SEEN_SET.add(mid)
+        try:
+            with open(SEEN_IDS_FILE,"a",encoding="utf-8") as fh: fh.write(mid+chr(10))
+        except OSError: pass
+    return False
     with _STATE_LOCK:
         if mid in SEEN_MESSAGE_IDS: return True
         SEEN_MESSAGE_IDS.append(mid); return False
@@ -127,6 +178,13 @@ def is_image_followup(text):
     if not t or len(t) > 40:
         return False
     if "dam koto" in t or "দাম কত" in t:
+        # "hoodie kinte chai dam koto" names the product — that
+        # is a category price ask, not a picture follow-up.
+        if any(w in t for w in ("hoodie","হুডি","jacket","জ্যাকেট",
+                "shirt","শার্ট","pant","প্যান্ট","panjabi","পাঞ্জাবি",
+                "shoes","জুতা","saree","শাড়ি","watch","ঘড়ি",
+                "bag","ব্যাগ","product","প্রোডাক্ট")):
+            return False
         return True
     if any(w in t for w in ("এটা কি নাই","এটা আছে নি","আছে নি","কি নাই","ache ni","ase ni","ki nai","বলছি এ","eta ki nai")):
         return True
@@ -144,22 +202,60 @@ def is_explicit_availability(text):
     t=(text or "").lower()
     return any(w in t for w in ("আছে নি","আসে নি","কি নাই","ache ni","ase ni","ki nai","বলছি এ"))
 RECENT_AVAILABILITY={}
+_AVAIL_CLAIM_LOCK=threading.Lock()
 def _availability_duplicate(sender):
+    # Atomic claim: live double reply 15 Dec ("product ta ache?"
+    # got generic ack + correct ask). Claim BEFORE the followup
+    # wait/sender lock so a concurrent duplicate webhook/retry
+    # pair can only ever produce ONE reply.
     now=time.time()
-    if now-RECENT_AVAILABILITY.get(sender,0)<=90:
-        return True
-    RECENT_AVAILABILITY[sender]=now
-    return False
+    with _AVAIL_CLAIM_LOCK:
+        if now-RECENT_AVAILABILITY.get(sender,0)<=45:
+            return True
+        RECENT_AVAILABILITY[sender]=now
+        return False
 
-RECENT_CONTEXT={}  # sender -> [(role,text,at)] last turns, 30 min
+RECENT_CONTEXT={}  # sender -> [(role,text,at)] last turns, 2h
+# In-process "brain" summary per sender: topic / correction /
+# last ask survive turn-trimming (a restart still loses it —
+# no DB; the summary at least keeps the thread's point while
+# the process lives, instead of only raw last lines).
+TOPIC_MEMORY={}  # sender -> {topic, correction, last_ask, at}
+_TOPIC_WORDS=(("product","প্রোডাক্ট","hoodie","হুডি","dam","দাম","price","ছবি","photo","sku"),
+ ("order","অর্ডার","delivery","ডেলিভারি","ferot","ফেরত"),
+ ("office","অফিস"),("balance","ব্যালেন্স","withdraw","টাকা","commission","কমিশন"),
+ ("account","অ্যাকাউন্ট","register","login","download","অ্যাপ"),
+ ("kaj","কাজ","resell","রিসেল","income","ইনকাম","team","টিম","reference","রেফারেন্স"))
+_TOPIC_NAMES=("product/price","order/delivery","office","money/balance",
+              "account/app","work/reselling")
 def _remember(sender,role,text):
     if not sender or not str(text or "").strip(): return
-    turns=[t for t in RECENT_CONTEXT.get(sender,[]) if time.time()-t[2]<=1800]
+    turns=[t for t in RECENT_CONTEXT.get(sender,[]) if time.time()-t[2]<=7200]
     turns.append((role,str(text).strip()[:300],time.time()))
-    RECENT_CONTEXT[sender]=turns[-12:]
+    RECENT_CONTEXT[sender]=turns[-20:]
+    if role=="customer":
+        low=str(text).lower()
+        mem=TOPIC_MEMORY.get(sender) or {}
+        for words,name in zip(_TOPIC_WORDS,_TOPIC_NAMES):
+            if any(w in low for w in words):
+                mem["topic"]=name; break
+        if _is_correction(text):
+            mem["correction"]=str(text).strip()[:200]
+        mem["last_ask"]=str(text).strip()[:200]
+        mem["at"]=time.time()
+        TOPIC_MEMORY[sender]=mem
 def _context_text(sender):
-    turns=[t for t in RECENT_CONTEXT.get(sender,[]) if time.time()-t[2]<=1800]
-    lines=[f"{r}: {t}" for r,t,_ in turns[-10:]]
+    turns=[t for t in RECENT_CONTEXT.get(sender,[]) if time.time()-t[2]<=7200]
+    lines=[]
+    mem=TOPIC_MEMORY.get(sender) or {}
+    if mem and time.time()-mem.get("at",0)<=7200:
+        bits=[f"topic={mem['topic']}"] if mem.get("topic") else []
+        if mem.get("correction"):
+            bits.append(f"customer corrected us: {mem['correction']}")
+        if bits:
+            lines.append("memory summary (remember this, do not "
+                         "re-ask it): " + "; ".join(bits))
+    lines+=[f"{r}: {t}" for r,t,_ in turns[-12:]]
     img=RECENT_IMAGES.get(sender) or {}
     if img and time.time()-img.get("at",0)<=RECENT_IMAGE_TTL:
         lines.append("context: customer/business recently shared a product photo"
@@ -188,11 +284,14 @@ def handle_event(event):
     if not message: return
     if message.get("is_echo"):
         if str(message.get("app_id"))=="1699271991830346": return
-        rid=event.get("recipient",{}).get("id")
+        if _is_stale_event(event): return
+        rid=str(event.get("recipient",{}).get("id") or "")
         if rid and rid!=PAGE_ID:
-            if "bot on" in (message.get("text") or "").lower(): HUMAN_PAUSED.pop(rid,None)
-            else: HUMAN_PAUSED[rid]=time.time()+60
+            if "bot on" in (message.get("text") or "").lower():
+                HUMAN_PAUSED.pop(rid,None); HUMAN_HANDOFF_PAUSED.pop(rid,None)
+            else: HUMAN_PAUSED[rid]=time.time()+manual_pause_seconds()
         return
+    if _is_stale_event(event): return
     sender=str(event.get("sender",{}).get("id") or "")
     if not sender or sender==PAGE_ID: return
     if already_seen(message.get("mid")): return  # webhook retry
@@ -242,7 +341,7 @@ def handle_event(event):
         _handle_locked(sender,message,_claimed_state)
 
 def _handle_locked(sender,message,claimed_state=None):
-    if HUMAN_PAUSED.get(sender,0)>time.time(): return
+    if _manual_paused(sender) or _human_handoff_paused(sender): return
     text=(message.get("text") or "").strip()
     _audio_url=extract_audio_url(message)
     if _audio_url and not text:
@@ -250,7 +349,10 @@ def _handle_locked(sender,message,claimed_state=None):
         text=transcribe_audio(_ab,_am)
         print(f"Voice transcript: {text[:120]!r}",flush=True)
         if not text:
-            send_message(sender,add_respect("ভয়েসটা ঠিকমতো শুনতে পাই নাই, আরেকবার পাঠাবেন?",customer_name(sender))); return
+            _vf=_voice_fail_reply(sender)
+            if _vf: send_message(sender,add_respect(_vf,customer_name(sender),sender=sender))
+            return
+        _voice_fail_reset(sender)
     image_url=extract_image_url(message)
     is_image=bool(image_url); image_bytes=image_mime=None
     recent_image_url=None
@@ -321,43 +423,217 @@ def _handle_locked(sender,message,claimed_state=None):
         if _is_duplicate_trigger(sender,"text",digest,TEXT_DEDUPE_TTL): return
     name=customer_name(sender)
     if not text and not is_image:
-        send_message(sender,add_respect("আপনার মেসেজটি পেয়েছি। আপনি কি জানতে চাচ্ছেন একটু লিখে পাঠাবেন? তাহলে বুঝিয়ে দিতে পারব।",name)); return
+        send_message(sender,add_respect("আপনার মেসেজটি পেয়েছি। আপনি কি জানতে চাচ্ছেন একটু লিখে পাঠাবেন? তাহলে বুঝিয়ে দিতে পারব।",name,sender=sender)); return
     send_typing(sender)
     if is_image_followup(text) and not is_image:
-        reply="ছবিটা এখনো পাই নাই স্যার। প্রোডাক্টের ছবিটা আবার পাঠাবেন? ছবি পেলেই নাম, কোড আর দাম জানিয়ে দিচ্ছি।"
-        send_message(sender,add_respect(reply,name)); return
+        reply="ছবিটা এখনো পাই নাই। প্রোডাক্টের ছবিটা আবার পাঠাবেন? ছবি পেলেই নাম, কোড আর দাম জানিয়ে দিচ্ছি।"
+        send_message(sender,add_respect(reply,name,sender=sender,context=_context_text(sender),customer_text=text)); return
+    _ctx=_context_text(sender)
+    if not is_image and _handoff_trigger(sender,text):
+        _remember(sender,"customer",text)
+        _start_human_handoff(sender,"explicit-or-annoyed")
+        _remember(sender,"business",HANDOFF_REPLY)
+        send_message(sender,HANDOFF_REPLY); return
     try:
-        _ctx=_context_text(sender)
         _remember(sender,"customer",text or "[product photo]")
-        reply=build_reply(text,has_image=is_image,image_bytes=image_bytes,image_mime=image_mime,image_url=image_url or recent_image_url,context=_ctx)
+        reply=build_reply(text,has_image=is_image,image_bytes=image_bytes,image_mime=image_mime,context=_ctx)
     except Exception:
         # Claimer must always send the one reply; other handlers
         # have already suppressed themselves for this picture.
-        reply=EXACT_NOT_FOUND_REPLY if is_image else faq_reply(text)
+        reply=EXACT_NOT_FOUND_REPLY if is_image else _ai_down_fallback(_ctx)
     intent=detect_intent(text,has_image=is_image)
-    if intent in ("kaj_reseller","moderator","salary","money","team","reference","products_work") and not is_availability_question(text):
-        if LINKS_BLOCK not in reply:
-            reply=re.sub(r"https?://\S+","",reply); reply=re.sub(r"\n*প্রথমে অ্যাপ.*","",reply,flags=re.S).strip()+"\n\n"+LINKS_BLOCK
-        LINKS_SENT.add(sender)
     if "tawzoon.ai.studio/download" in reply: LINKS_SENT.add(sender)
     low=text.lower()
     reply=_apply_overrides(text,reply,_ctx)
-    # Messenger difference: product buyer gets WhatsApp number
-    _product_picture = ("?product=SKU-" in reply or reply.strip() in
-        (PRODUCT_FALLBACK.strip(),EXACT_NOT_FOUND_REPLY.strip(),INVALID_SKU_REPLY.strip()))
-    if (_product_picture or intent=="product_buy" or any(w in low for w in ("kinbo","kinte chai","nite chai","কিনব","কিনতে চাই"))) and WHATSAPP_NUMBER not in reply:
-        reply=reply.rstrip()+"\nস্যার, এই নাম্বারে কথা বলুন, আপনার প্রোডাক্টটা দ্রুত ডেলিভারি হয়ে যাবে: "+WHATSAPP_NUMBER
+    # Messenger number/link push rule (Sha Ali complaint: no
+    # photo, yet product link + "call this number"): ONLY an
+    # exact product reply (or a photo they actually sent that
+    # was not found) / human handoff gets the WhatsApp number.
+    # Generic price/category "kinte chai dam koto" asks WHICH
+    # one — no number, no link push.
+    _exact_product = "?product=SKU-" in reply
+    _photo_result = is_image and reply.strip() in (
+        PRODUCT_FALLBACK.strip(),EXACT_NOT_FOUND_REPLY.strip(),INVALID_SKU_REPLY.strip())
+    if (_exact_product or _photo_result) and WHATSAPP_NUMBER not in reply:
+        reply=reply.rstrip()+"\nহোয়াটসঅ্যাপে কথা বলুন: "+WHATSAPP_NUMBER
+    elif WHATSAPP_NUMBER in reply and intent not in ("human_handoff","emergency"):
+        # AI/fallback pushed the number without exact product:
+        # strip the number line, keep the actual answer.
+        reply="\n".join(ln for ln in reply.splitlines()
+                        if WHATSAPP_NUMBER not in ln).strip()
+    if intent in ("product_buy","product_price") and not _exact_product:
+        # Generic buy/price ask: no site/product link push either.
+        reply="\n".join(ln for ln in reply.splitlines()
+                        if "tawzoon.ai.studio" not in ln).strip()
     if is_image and _state is not None:
         # Mark THIS picture answered, not whatever newer picture
         # may have registered while the search was running.
         with _STATE_LOCK:
             _state["state"]="answered"; _state["answered_at"]=time.time()
-    if intent=="human_handoff": HUMAN_PAUSED[sender]=time.time()+60
+    if intent in ("human_handoff","emergency"): _start_human_handoff(sender,intent)
     _remember(sender,"business",reply)
     if reply.startswith("ওয়ালাইকুমুস সালাম") or "whatsapp.com/channel" in reply:
         send_message(sender,reply)
     else:
-        send_message(sender,add_respect(reply,name))
+        send_message(sender,add_respect(reply,name,sender=sender,context=_ctx,customer_text=text))
+
+
+# --- Human handoff: wording 30 min, auto-resume 10 min ---
+# Sha Ali 15 Dec 18:20: customer says bot/automation er sathe
+# kotha bolte chai na, human/admin/manush er sathe kotha chai,
+# or is excessively annoyed -> one short human reply, automatic
+# off in that chat 10 minutes, then auto-resume. Other chats
+# continue. A single "faltu" is NOT enough (normal sorry reply).
+_BOT_WORDS = ("bot", "automation", "automatic", "robot", "ai",
+              "বট", "অটোমেশন", "অটোমেটিক", "রোবট", "এআই")
+_BOT_REFUSAL = ("chai na", "chao na", "bolbo na", "bolte chai na",
+                "kotha bolbo na", "kotha chai na", "bondho", "off",
+                "tham", "stop", "dio na", "চাই না", "বলবো না",
+                "বলতে চাই না", "কথা বলবো না", "বন্ধ", "থাম",
+                "দিও না", "না")
+_HUMAN_WORDS = ("human", "admin", "manush", "manusher", "agent",
+                "representative", "malik", "owner", "মানুষ",
+                "মানুষের", "অ্যাডমিন", "এডমিন", "মালিক", "প্রতিনিধি")
+_STOP_WORDS = ("bondho", "off", "tham", "stop", "ar na", "dio na",
+               "reply na", "message na", "বন্ধ", "থাম", "আর না",
+               "দিও না", "রিপ্লাই না", "মেসেজ না")
+_STRONG_ANNOYANCE = (
+    "birokto", "biroktikor", "বিরক্ত", "বিরক্তিকর",
+    "khub faltu", "ekdom faltu", "onek faltu", "khub baje",
+    "ekdom baje", "onek baje", "khub kharap", "ekdom kharap",
+    "faltu service", "baje service", "service faltu",
+    "service baje", "ফালতু সার্ভিস", "বাজে সার্ভিস",
+    "খুব ফালতু", "একদম ফালতু", "খুব বাজে", "একদম বাজে",
+    "খুব খারাপ", "একদম খারাপ", "sojjo hocche na",
+    "সহ্য হচ্ছে না", "matha kharap", "মাথা খারাপ")
+_MEDIUM_ANNOYANCE = ("faltu", "baje", "kharap", "ফালতু", "বাজে",
+                     "খারাপ", "useless", "rubbish")
+
+
+
+def _handoff_norm(text):
+    return " ".join(re.sub(r"[^\w\u0980-\u09ff ]", " ",
+                           (text or "").lower()).split())
+
+
+def _phrase_in(t, phrases):
+    """Whole-phrase match: "ai" must not fire inside "bhai/chai",
+    "off" must not fire inside "office", "na" not inside words."""
+    return any(re.search(r"(?<!\w)" + re.escape(p) + r"(?!\w)", t)
+               for p in phrases)
+
+
+def _explicit_human_handoff(text):
+    """Customer explicitly refuses bot/automation or asks for a
+    human/admin/manush. Bangla + Banglish, voice transcript too
+    (same text path)."""
+    t = _handoff_norm(text)
+    if not t:
+        return False
+    # "bot/automation/ai er sathe kotha bolte chai na" etc.
+    _bot = re.search(
+        r"(?<!\w)(bot|automation|automatic|robot|ai)(er|ta|tar)?(?!\w)"
+        r"|(বট|অটোমেশন|অটোমেটিক|রোবট|এআই)(ের|টা|টার)?", t)
+    if _bot and _phrase_in(t, _BOT_REFUSAL):
+        return True
+    # "human/admin/manush er sathe kotha bolbo/chai"
+    if _phrase_in(t, _HUMAN_WORDS) and _phrase_in(t, (
+            "sathe kotha", "সাথে কথা", "sathe bolbo", "সাথে বলব",
+            "sathe bolte", "সাথে বলতে")):
+        return True
+    # "admin chai / human lagbe / manush den" (not admin panel)
+    if not _phrase_in(t, ("panel", "page", "dashboard", "link",
+                          "প্যানেল", "পেজ", "ড্যাশবোর্ড", "লিংক")) and \
+            any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)"
+                          rf"[^.?!]{{0,20}}(?<!\w)"
+                          rf"(chai|lagbe|den|din|চাই|লাগবে|দেন|দিন)(?!\w)", t)
+                for w in _HUMAN_WORDS):
+        return True
+    if _phrase_in(t, (
+            "karo sathe kotha", "কারো সাথে কথা", "real person",
+            "asol manush", "আসল মানুষ", "customer care",
+            "কাস্টমার কেয়ার", "support team", "সাপোর্ট টিম",
+            "shorasori kotha", "সরাসরি কথা",
+            "reply bondho", "রিপ্লাই বন্ধ", "automatic bondho",
+            "ar reply dio na", "আর রিপ্লাই দিও না",
+            "ar message dio na", "আর মেসেজ দিও না")):
+        return True
+    return False
+
+
+def _annoyance_score(text):
+    """2 = strong (birokto / khub-ekdom faltu-baje / faltu
+    service), 1 = medium (single faltu/baje), 0 = none."""
+    t = _handoff_norm(text)
+    if any(w in t for w in _STRONG_ANNOYANCE):
+        return 2
+    if any(w in t for w in _MEDIUM_ANNOYANCE):
+        return 1
+    return 0
+
+
+def _handoff_trigger(sender, text, now=None):
+    """'explicit' / 'annoyed' / None. Excessive annoyance =
+    strong + stop in one message, or repeated annoyance
+    scoring >=4 within 10 minutes (2 strong, or e.g. faltu +
+    faltu service + faltu). One faltu/baje service alone
+    never pauses."""
+    now = time.time() if now is None else now
+    if _explicit_human_handoff(text):
+        return "explicit"
+    score = _annoyance_score(text)
+    if not score:
+        return None
+    t = _handoff_norm(text)
+    if score >= 2 and _phrase_in(t, _STOP_WORDS):
+        return "annoyed"
+    events = [(at, s) for at, s in ANNOYANCE_EVENTS.get(sender, [])
+              if now - at <= ANNOYANCE_WINDOW_SECONDS]
+    events.append((now, score))
+    ANNOYANCE_EVENTS[sender] = events
+    if sum(s for _, s in events) >= 4:
+        return "annoyed"
+    return None
+
+
+def _start_human_handoff(sender, reason, now=None):
+    now = time.time() if now is None else now
+    HUMAN_HANDOFF_PAUSED[sender] = now + handoff_pause_seconds()
+    ANNOYANCE_EVENTS.pop(sender, None)
+    print(f"Human handoff ({reason}) — wording says 30 min, "
+          f"automatic replies resume after "
+          f"{handoff_pause_seconds()}s in this chat.",
+          flush=True)
+    if reason == "annoyed":
+        return ("দুঃখিত, বিরক্ত করে ফেললাম। ঠিক আছে, আপনি "
+                "অপেক্ষা করুন। ৩০ মিনিটের মধ্যে কেউ এসে "
+                "আপনার সাথে কথা বলবে।")
+    return ("ঠিক আছে, আপনি অপেক্ষা করুন। ৩০ মিনিটের মধ্যে "
+            "কেউ এসে আপনার সাথে কথা বলবে।")
+
+
+def _human_handoff_paused(sender, now=None):
+    now = time.time() if now is None else now
+    expiry = HUMAN_HANDOFF_PAUSED.get(sender, 0)
+    if expiry > now:
+        return expiry
+    if expiry:
+        HUMAN_HANDOFF_PAUSED.pop(sender, None)  # auto-resume
+    return 0
+
+
+def _manual_paused(sender, now=None):
+    """Team manual chat: AI off until 10 min after the last
+    manual reply in THIS chat, then auto-reconnects."""
+    now = time.time() if now is None else now
+    expiry = HUMAN_PAUSED.get(sender, 0)
+    if expiry > now:
+        return expiry
+    if expiry:
+        HUMAN_PAUSED.pop(sender, None)  # auto-reconnect
+    return 0
+
+
 
 def customer_name(sender_id):
     try:
@@ -374,9 +650,141 @@ FEMALE_HINTS = ("fatema", "ayesha", "rahima", "nasrin", "sharmin", "sumaiya",
                 "nova", "khushi", "hadia", "afrina", "taskiya", "alisa")
 
 
-def add_respect(reply, name):
-    # Never address customer by name; only Hello Sir/Ma'am prefix.
+
+_ADDRESS_TURN = {}
+_TITLE_LOCK = {}  # sender -> "স্যার"/"ম্যাম" locked for the chat
+
+
+_MADAM_CORRECTION = (
+    "madam bolen", "madam bolben", "madam bole dakben",
+    "madam dakben", "amake madam", "ami madam", "ami to madam",
+    "ma'am bolen", "ma'am bolben", "mam bolen", "ম্যাম বলেন",
+    "ম্যাম বলবেন", "ম্যাম বলে ডাকবেন", "ম্যাম ডাকবেন",
+    "আমাকে ম্যাম", "আমি ম্যাডাম", "ami meye", "আমি মেয়ে",
+    "ami mohila", "আমি মহিলা", "apu bolen", "আপু বলেন",
+    "sir na madam", "স্যার না ম্যাম", "madam hobe", "ম্যাম হবে")
+_SIR_CORRECTION = (
+    "sir bolen", "sir bolben", "sir bole dakben", "sir dakben",
+    "amake sir", "ami sir", "ami to sir", "স্যার বলেন",
+    "স্যার বলবেন", "স্যার বলে ডাকবেন", "স্যার ডাকবেন",
+    "আমাকে স্যার", "ami chele", "আমি ছেলে", "ami purush",
+    "আমি পুরুষ", "bhaiya bolen", "ভাইয়া বলেন", "madam na sir",
+    "ম্যাম না স্যার", "sir hobe", "স্যার হবে")
+
+
+def _title_correction(text):
+    """Title the customer asked for in THIS text, else "".
+    Latest marker wins when both appear."""
+    low = (text or "").lower()
+    best, title = -1, ""
+    for markers, want in ((_MADAM_CORRECTION, "ম্যাম"),
+                          (_SIR_CORRECTION, "স্যার")):
+        for m in markers:
+            pos = low.rfind(m)
+            if pos > best:
+                best, title = pos, want
+    return title
+
+
+def _locked_title(name, sender=None, context="", customer_text=""):
+    """One title per sender, locked for the chat: an explicit
+    correction in the CURRENT message re-locks it; after that
+    the lock persists — old context lines or a later sir/ম্যাম
+    inside an AI reply never flip it back (live A-Z: office
+    reply flipped to স্যার after a madam correction). Context
+    is consulted only before any lock exists (e.g. restart)."""
+    title = _title_correction(customer_text)
+    if not title and sender and sender in _TITLE_LOCK:
+        return _TITLE_LOCK[sender]
+    if not title:
+        said = " ".join(ln for ln in (context or "").splitlines()
+                        if ln.startswith("customer:"))
+        title = _title_correction(said)
+    if not title:
+        title = "ম্যাম" if any(h in (name or "").lower()
+                               for h in FEMALE_HINTS) else "স্যার"
+    if sender:
+        _TITLE_LOCK[sender] = title
+    return title
+
+
+def _apply_locked_title(reply, name, sender=None, context="",
+                        customer_text=""):
+    """Swap any wrong title to the locked one (salam replies
+    bypass add_respect, so they need this on their own)."""
+    title = _locked_title(name, sender, context, customer_text)
+    other = "ম্যাম" if title == "স্যার" else "স্যার"
+    return (reply or "").replace(other, title)
+
+
+def _varied_address(reply, title, sender=None, context="",
+                    customer_text=""):
+    """Human address, never a fixed prefix (Sha Ali 15 Dec 17:20:
+    every reply starting "হ্যালো স্যার" is wrong/fixed).
+
+    hi/hello alone never gets হ্যালো স্যার or a welcome pitch,
+    even as the first message. Every reply rotates
+    জি স্যার / no title / হ্যাঁ স্যার / title at end / no title, so
+    respect is present but natural and never re-greets each time.
+    """
+    reply = reply.strip()
+    if sender:
+        turn = _ADDRESS_TURN.get(sender, 0)
+        _ADDRESS_TURN[sender] = turn + 1
+    else:
+        turn = 0
+    # Locked title only: the other title never goes out with
+    # it (live: স্যার+ম্যাম in one reply). Replace, then dedupe.
+    _other = "ম্যাম" if title == "স্যার" else "স্যার"
+    reply = reply.replace(_other, title)
+    # Double comma / double title never goes out (live dashboard).
+    reply = re.sub(r",\s*,+", ",", reply)
+    reply = re.sub(rf"({title})(\s*[,।]?\s*\1)+", r"\1", reply)
+    _parts = reply.split(title)
+    if len(_parts) > 2:  # title once only, keep the first
+        reply = _parts[0] + title + "".join(_parts[1:])
+        reply = re.sub(r"\s+([।,!?])", r"\1", reply)
+        reply = re.sub(r",\s*([।!?])", r"\1", reply)
+    reply = reply.lstrip(" ,")
+    # A sorry that already carries the title is natural as-is.
+    if reply.startswith(("দুঃখিত " + title, "সরি " + title)):
+        return reply
+    if title in reply:
+        return reply  # already addressed once; never double স্যার
+    form = turn % 5
+    if form == 0:
+        return f"জি {title}, " + reply
+    if form == 2:
+        return f"হ্যাঁ {title}, " + reply
+    if form == 3:
+        # Title at the end of the first sentence, before any
+        # link block, e.g. "অফিস মোহাম্মদপুর, স্যার।"
+        if title in reply:
+            return reply
+        lines = reply.splitlines()
+        for i, ln in enumerate(lines):
+            if ln.strip() and not ln.strip().startswith(
+                    ("http://", "https://")):
+                m = re.search(r"([।!?])\s*$", ln)
+                if m:
+                    lines[i] = ln[:m.start()].rstrip(" ,") + f", {title}" + m.group(1)
+                else:
+                    lines[i] = ln.rstrip() + f", {title}।"
+                return "\n".join(lines)
+        return reply
+    return reply  # forms 1 and 4: no sir/ma'am this time
+
+
+def add_respect(reply, name, sender=None, context="",
+                customer_text=""):
+    # Never address customer by name; address varies naturally
+    # (see _varied_address) — no fixed "হ্যালো স্যার" prefix.
     # Keep owner name শাহ আলী when answering who the owner is.
+    # Delivery charge asked but either amount missing (live:
+    # "ঢাকার বাইরে, ম্যাম।"): direct fact whole, never partial.
+    if _delivery_charge_ask(customer_text) and \
+            not _delivery_charge_complete(reply):
+        reply = DELIVERY_CHARGE_REPLY
     reply = reply.replace("শাহ আলী", "শা আলী")  # owner: Sha Ali, no H
     owner = "শা আলী" in reply and "মালিক" in reply
     if not owner:
@@ -385,27 +793,35 @@ def add_respect(reply, name):
     reply = re.sub(r"আসসালাম[ু] আলাইকুম[!।,]?\s*", "", reply)
     reply = re.sub(r"ওয়ালাইকুম আসসালাম[!।,]?\s*", "", reply)
     reply = re.sub(r"^(হ্যালো\s*)?(স্যার|ম্যাম)[!।,]?\s*", "", reply.strip())
-    reply = re.sub(r"([\u0980-\u09FF]+\s+){1,2}(স্যার|ম্যাম)", "", reply) if not owner else reply
-    title = "ম্যাম" if any(h in (name or "").lower() for h in FEMALE_HINTS) else "স্যার"
-    if WHATSAPP_NUMBER in reply:
-        # Messenger handoff/buyer: keep full text incl. number
-        return f"হ্যালো {title}, " + reply.strip()
-    if "কোন প্রোডাক্টটা" in reply or "?product=SKU-" in reply or "tawzoon.ai.studio/dashboard" in reply \
+    # Strip a customer name before Sir/Ma'am, but never eat a
+    # sorry/correction word ("দুঃখিত স্যার, ভুল বুঝেছিলাম" must
+    # keep its sorry — live correction replies lost it) and
+    # never eat an amount ("১২০ টাকা, ম্যাম" lost its 120 live:
+    # Bangla digits sit in the same Unicode block as letters).
+    if not owner:
+        reply = re.sub(r"(?<!দুঃখিত )(?<!সরি )([\u0980-\u09FF]+\s+){1,2}(স্যার|ম্যাম)(?=[,।!])",
+                       lambda m: m.group(0) if any(w in m.group(0) for w in
+                           ("দুঃখিত","সরি","হ্যালো","ভুল","টাকা"))
+                           or re.search(r"[0-9০-৯]", m.group(0))
+                           else "", reply)
+    title = _locked_title(name, sender, context, customer_text)
+    if WHATSAPP_NUMBER in reply or "কোন প্রোডাক্টটা" in reply or "?product=SKU-" in reply or "tawzoon.ai.studio/dashboard" in reply \
             or "tawzoon.ai.studio/orders" in reply \
             or "tawzoon.ai.studio/cart" in reply \
             or "tawzoon.ai.studio/login" in reply:
         # Exact product / one-click section reply: keep every
-        # detail and the single correct link, only add respect.
-        return f"হ্যালো {title}, " + reply.strip()
+        # detail and the single correct link; address still varies.
+        return _varied_address(reply.strip(), title, sender,
+                               context, customer_text)
     url_lines = [ln.strip() for ln in reply.splitlines()
                  if ln.strip().startswith(("http://", "https://"))]
     if url_lines and "প্রথমে অ্যাপটা" not in reply:
         reply = "\n".join(ln for ln in reply.splitlines()
                           if ln.strip() not in url_lines)
     parts = reply.split("\n\nপ্রথমে অ্যাপটা")
+    # Never truncate/drop sentences here (live mutilated
+    # replies): length is validation's job, before sending.
     body = parts[0].strip()
-    sents = re.split(r"(?<=[।!?])\s+", body)
-    body = " ".join(sents[:3]).strip()
     reply = body + (("\n\nপ্রথমে অ্যাপটা" + parts[1]) if len(parts) > 1 else "")
     if url_lines and "প্রথমে অ্যাপটা" not in reply:
         reply = reply.rstrip() + "\n" + "\n".join(url_lines)
@@ -413,7 +829,8 @@ def add_respect(reply, name):
     reply = re.sub(r"\s+([?!।])", r"\1", reply)
     reply = re.sub(r"।+", "।", reply)
     reply = re.sub(r"^[\s,।!]+", "", reply)
-    return f"হ্যালো {title}, " + reply
+    return _varied_address(reply, title, sender, context,
+                           customer_text)
 
 
 
@@ -428,7 +845,8 @@ _PROTECTED_INTENTS = {
     "product_page", "support_help", "withdraw", "login_help",
     "referral_help", "favorites_help", "categories_help",
     "all_products", "products_list", "products_work",
-    "income_history",
+    "income_history", "delivery_charge", "office_help",
+    "customer_return",
 }
 _PROTECTED_TEXT = (
     "অনুমোদন", "ভেরিফাই", "approve", "office", "অফিস", "moderator",
@@ -483,43 +901,45 @@ def _ambiguous_screenshot_reply(candidates):
             + "\n".join(lines))
 
 
-_SCREEN_HELP = ("bujhi na", "bujhina", "বুঝি না", "বুঝতেছি না",
-                "help", "সাহায্য", "problem", "সমস্যা", "error",
-                "dashboard", "ড্যাশবোর্ড", "kivabe", "কিভাবে",
-                "ki korbo", "কি করব", "screen", "স্ক্রিন")
+
+VOICE_FAILS = {}  # sender -> (count, expiry)
+VOICE_FAIL_TTL = 300
+
+def _voice_fail_reply(sender):
+    """1st fail: ask resend. 2nd different voice still failing:
+    varied short reply + human handoff pause (never silence it
+    like the old 5-min suppression did live). 3rd+: human has it."""
+    now = time.time()
+    count, expiry = VOICE_FAILS.get(sender, (0, 0))
+    if expiry <= now: count = 0
+    count += 1
+    VOICE_FAILS[sender] = (count, now + VOICE_FAIL_TTL)
+    if count == 1:
+        return "ভয়েসটা ঠিকমতো শুনতে পাই নাই, আরেকবার পাঠাবেন?"
+    if count == 2:
+        HUMAN_HANDOFF_PAUSED[sender] = now + handoff_pause_seconds()
+        return "দুঃখিত, এই ভয়েসটাও স্পষ্ট শুনতে পাচ্ছি না। আপনি অপেক্ষা করুন, ৩০ মিনিটের মধ্যে কেউ এসে আপনার সাথে কথা বলবে। হোয়াটসঅ্যাপে কথা বলুন: 01337176925"
+    print("Voice fail 3rd+ — human handoff already sent.", flush=True)
+    return None
+
+def _voice_fail_reset(sender):
+    VOICE_FAILS.pop(sender, None)
+
+def _clear_nonproduct_info(info):
+    """Second-eye AI gate: ONLY a clearly read text/chat,
+    logo/brand or app screen, with visible text and no
+    sellable-product evidence. kind=other/empty/product is
+    never clear — a sellable item must stay on the exact
+    visual path (exact match or exact-not-found)."""
+    info = info or {}
+    return (info.get("kind") in ("text", "logo", "app_ui")
+            and bool(str(info.get("visible_text") or "").strip())
+            and not info.get("sku") and not info.get("name")
+            and not info.get("candidates")
+            and not info.get("ambiguous"))
 
 
-def _second_pass_product(image_bytes, image_mime, keywords=()):
-    """Deterministic category/pixel retry (alternate bands /
-    compression). Round 4 maroon: OCR said app/other, visual
-    never ran, AI pitched generically. This pass depends on
-    neither OCR nor the visual API. Exact product or None."""
-    try:
-        product = deterministic_pixel_scan(
-            image_bytes, image_mime, keywords=keywords)
-    except Exception as exc:
-        print(f"Second-pass scan failed: {exc}", flush=True)
-        return None
-    return format_product_reply(product) if product else None
-
-
-def _visual_then_second_pass(image_bytes, image_mime):
-    """Visual search; on fail/exception, deterministic retry.
-    Returns (reply_or_None, status)."""
-    status, keywords = "unavailable", []
-    try:
-        status, product, keywords = visual_search_live(
-            image_bytes, image_mime)
-        if status == "found" and product:
-            return format_product_reply(product), status
-    except Exception as exc:
-        print(f"Visual search failed: {exc}", flush=True)
-    reply = _second_pass_product(image_bytes, image_mime, keywords)
-    return reply, status
-
-
-def find_product_reply(text, has_image=False, image_bytes=None,
-                       image_mime=None, image_url=None):
+def _find_product_reply(text, has_image=False, image_bytes=None, image_mime=None):
     """Exact live product reply, invalid-code reply, fallback, or None.
 
     Screenshot/photo order (Sha Ali: screenshot must be understood):
@@ -527,10 +947,16 @@ def find_product_reply(text, has_image=False, image_bytes=None,
     2. vision OCR of the screenshot — visible SKU first, then the
        visible exact title (main product; several products with no
        clear main one -> ask which, never guess);
-    3. site visual search, exact match only.
-    A similar product is never claimed at any step. An app/other
-    screenshot (no product for sale) returns None so the AI layer
-    answers from what the screenshot shows.
+    3. site visual search, exact match only — it runs and
+       wins BEFORE any second-eye AI answer, even when OCR
+       misread a product screenshot as text/logo/other.
+    A similar product is never claimed at any step. Only a
+    CLEAR text/chat/logo/app screenshot (visible text, no
+    sellable item) returns (None, info) for the AI layer,
+    and only after visual search found no exact product.
+    Sellable/unclear pictures stay exact-or-exact-not-found,
+    never a generic collection reply.
+    Returns (reply_or_None, screenshot_info_or_None).
     Name/SKU/plain digits/link text: live public product endpoints.
     None = not a product query; normal FAQ/AI flow continues.
     """
@@ -540,37 +966,27 @@ def find_product_reply(text, has_image=False, image_bytes=None,
         if sku:
             status, product = search_live_product_result(text)
             if status == "found" and product:
-                return format_product_reply(product)
+                return format_product_reply(product), None
             if status == "not_found":
-                return INVALID_SKU_REPLY
+                return INVALID_SKU_REPLY, None
         elif len((text or "").split()) >= 2 and not is_image_followup(text) \
                 and is_likely_product_query(text) \
                 and detect_intent(text, has_image=True) not in _PROTECTED_INTENTS:
             reply = _strict_name_reply(text)
             if reply:
-                return reply
-        try:
-            info = extract_screenshot_product_info(
-                image_bytes=image_bytes, image_mime=image_mime,
-                caption=text, image_url=image_url) or {}
-        except Exception as exc:
-            print(f"Screenshot OCR failed: {exc}", flush=True)
-            info = {}
-        if info.get("kind") in ("app_ui", "other") and not (
-                info.get("sku") or info.get("name")
-                or info.get("candidates")):
-            # OCR app/other is NOT proof (round 4 maroon product
-            # screenshot misclassified -> generic AI pitch, no
-            # SKU/link). Deterministic search decides first.
-            reply, _status = _visual_then_second_pass(
-                image_bytes, image_mime)
+                return reply, None
+        info = extract_screenshot_product_info(
+            image_bytes=image_bytes, image_mime=image_mime,
+            caption=text) or {}
+        if info.get("kind") in ("text", "app_ui", "logo", "other") \
+                and info.get("sku"):
+            # A visible SKU code in screenshot text still gets
+            # its exact product reply first.
+            reply = _strict_sku_reply(info["sku"])
             if reply:
-                return reply
-            low_caption = (text or "").lower()
-            if any(w in low_caption for w in _SCREEN_HELP) \
-                    and not is_image_followup(text):
-                return None  # genuine screen-help: AI explains it
-            return EXACT_NOT_FOUND_REPLY
+                return reply, None
+            # Misread/unknown code: exact visual search below
+            # decides; no generic AI answer for a coded item.
         if info.get("ambiguous"):
             cand_skus = {c["sku"] for c in info.get("candidates") or []
                           if c.get("sku")}
@@ -579,57 +995,72 @@ def find_product_reply(text, has_image=False, image_bytes=None,
                 # visible SKU is the answer, never ask/not-found.
                 reply = _strict_sku_reply(cand_skus.pop())
                 if reply:
-                    return reply
+                    return reply, None
             # Several products: try exact visual/category match
             # first; ask which only if that also fails.
-            reply, _status = _visual_then_second_pass(
+            status, product, keywords = visual_search_live(
                 image_bytes, image_mime)
-            if reply:
-                return reply
-            return _ambiguous_screenshot_reply(info.get("candidates") or [])
+            if status == "found" and product:
+                return format_product_reply(product), None
+            return _ambiguous_screenshot_reply(info.get("candidates") or []), None
         if info.get("sku"):
             reply = _strict_sku_reply(info["sku"])
             if reply:
-                return reply
+                return reply, None
             # Visible code not in TawZoon (or misread): try the
             # visible title, then visual — still exact only.
         if info.get("name") and not info.get("name_truncated"):
             reply = _strict_name_reply(info["name"])
             if reply:
-                return reply
-        reply, status = _visual_then_second_pass(
-            image_bytes, image_mime)
-        if reply:
-            return reply
+                return reply, None
+        status, product, keywords = visual_search_live(image_bytes, image_mime)
+        if status == "found" and product:
+            # Exact visual match wins over every OCR/second-eye
+            # reading (live regression: product screenshot got
+            # a generic hoodie reply, no SKU-34696/755).
+            return format_product_reply(product), None
+        if _clear_nonproduct_info(info):
+            # Visual found no exact product AND OCR clearly
+            # read a text/chat/logo/app screen (Skyline):
+            # second-eye AI answers from that context.
+            return None, info
         # STRICT: detected keywords / extracted names must never
-        # claim a similar product as the pictured one. Final
-        # fallback is exact-not-found + home (+ WhatsApp number
-        # appended by the caller) — never a generic AI pitch.
-        if not image_bytes:
-            return PRODUCT_FALLBACK
-        return EXACT_NOT_FOUND_REPLY
+        # claim a similar product, and a sellable/unclear item
+        # (product/other/empty OCR, e.g. absent drone) never
+        # gets a generic "available/collection" AI reply.
+        if not info.get("kind"):
+            info = dict(info); info["second_eye_needed"] = True
+        if status == "not_found":
+            return EXACT_NOT_FOUND_REPLY, info
+        return PRODUCT_FALLBACK, info
     if sku:
         status, product = search_live_product_result(text)
         if status == "found" and product:
-            return format_product_reply(product)
+            return format_product_reply(product), None
         if status == "not_found":
-            return INVALID_SKU_REPLY
-        return PRODUCT_FALLBACK
+            return INVALID_SKU_REPLY, None
+        return PRODUCT_FALLBACK, None
     if any(word in low for word in _PROTECTED_TEXT):
-        return None
+        return None, None
     if detect_intent(text, has_image=has_image) in _PROTECTED_INTENTS:
-        return None
+        return None, None
     if not is_likely_product_query(text):
-        return None
+        return None, None
     status, product = search_live_product_result(text)
     if status == "found" and product:
-        return format_product_reply(product)
-    cues = ("dam", "price", "kinbo", "kinte", "nite chai", "nibo",
-            "product", "দাম", "কিনব", "কিনতে", "নিতে চাই", "প্রোডাক্ট", "পণ্য")
-    if any(cue in low for cue in cues):
-        return PRODUCT_FALLBACK
-    return None
+        return format_product_reply(product), None
+    # Category/unnamed product ask is conversational: AI asks
+    # which exact one (home link appended by code), no template.
+    return None, None
 
+
+
+def find_product_reply(text, has_image=False, image_bytes=None,
+                       image_mime=None):
+    """Reply only (see _find_product_reply)."""
+    return _find_product_reply(
+        text, has_image=has_image, image_bytes=image_bytes,
+        image_mime=image_mime)[0]
 
 
 # --- Reply-quality routing (15 Dec, Sha Ali: bot must attentively
@@ -650,31 +1081,17 @@ _INTENT_LINKS = {
     "withdraw": [_DASH], "courses_help": [_DASH],
     "campaign_video": [_DASH], "notifications_help": [_DASH],
     "profile_account": [_DASH], "create_website": [_DASH],
-    "referral_help": [_DASH], "income_history": [_DASH],
+    "referral_help": [_DASH], "reference": [_DASH],
+    "income_history": [_DASH],
     "support_help": [_DASH], "orders_tracking": [_ORDERS],
     "cart_checkout": [_CART], "login_help": [_LOGIN],
     "products_list": [_SITE], "all_products": [_SITE],
     "categories_help": [_SITE], "favorites_help": [_SITE],
     "home_shop": [_SITE],
 }
-_WORK_LINK_INTENTS = {"kaj_reseller", "moderator", "salary", "money",
-                      "team", "reference", "products_work"}
 _DETERMINISTIC_INTENTS = {"human_handoff", "order_help", "emergency"}
-_PURE_PHRASES = {
-    "greeting": ("assalamu alaikum", "assalamualaikum", "আসসালামু আলাইকুম",
-                 "salam", "সালাম", "hello", "হ্যালো", "hi", "হাই", "hey"),
-    "thanks": ("thank you", "thanks", "ধন্যবাদ", "dhonnobad",
-               "শুকরিয়া", "shukriya", "onek dhonnobad", "অনেক ধন্যবাদ"),
-    "smalltalk": ("কেমন আছেন", "kemon achen", "kemon asen", "kamon asen",
-                  "kamon achen", "কেমন আছো", "kemon acho", "how are you",
-                  "how r you", "কি খবর", "ki khobor", "ভালো আছেন",
-                  "bhalo achen", "শুভ সকাল", "শুভ রাত্রি", "good morning",
-                  "good night", "আল্লাহ হাফেজ", "allah hafez", "bye",
-                  "বিদায়", "আপনার নাম কি", "apnar nam ki", "কে আপনি",
-                  "ke apni", "কি করেন", "ki koren"),
-}
-_ACK_ONLY = {"ok", "okay", "hmm", "acha", "আচ্ছা", "ঠিক আছে", "thik ache",
-             "হুম", "👍"}
+_PURE_PHRASES = {"greeting": ("assalamu alaikum", "assalamualaikum",
+                 "আসসালামু আলাইকুম", "salam", "সালাম")}
 
 
 def _is_pure(text, phrases):
@@ -687,114 +1104,366 @@ def _is_pure(text, phrases):
     return not rest.strip()
 
 
-def _with_links(reply, intent):
-    if intent in _WORK_LINK_INTENTS:
-        if LINKS_BLOCK in reply:
-            return reply
-        reply = re.sub(r"https?://\S+", "", reply)
-        reply = re.sub(r"\n*প্রথমে অ্যাপ.*", "", reply, flags=re.S).strip()
+def _with_links(reply, intent, text="", context=""):
+    """Code appends ONLY the exact link(s) this message needs.
+    AI writes no links (validation rejects them). Work links
+    only on explicit join/start or link-not-received resend;
+    section ask gets its own link; unnamed product/availability
+    gets home search link after the AI asks which product."""
+    reply = re.sub(r"https?://\S+", "", reply)
+    reply = re.sub(r"\n*প্রথমে অ্যাপ.*", "", reply, flags=re.S).strip()
+    low = (text or "").lower()
+    if intent == "download_help" or any(m in low for m in (
+            "download hocche na", "download korte parsi na",
+            "install hocche na", "app download", "ডাউনলোড হচ্ছে না",
+            "ডাউনলোড করতে পারছি না", "অ্যাপ ডাউনলোড")):
+        # App download problem: ONLY the download link — no
+        # register/guide/work pitch (live: 3-link pitch).
+        return reply.rstrip() + "\n" + _DL
+    if ("pai nai" in low or "পাই নাই" in (text or "")) and (
+            any(w in low for w in ("link", "লিংক", "download", "register"))
+            or any(w in (context or "").lower() for w in
+                   ("download", "register", "kaj", "কাজ"))):
+        return reply + "\n\n" + LINKS_BLOCK
+    if _explicit_join(text):
         if intent == "products_work":
             reply += "\n\nসব প্রোডাক্ট এখানে দেখতে পারবেন:\n" + _SITE
         return reply + "\n\n" + LINKS_BLOCK
-    for link in _INTENT_LINKS.get(intent, []):
+    if intent in ("registration_help", "download_help"):
+        # Section ask: only that section's correct link(s).
+        for link in _INTENT_LINKS[intent]:
+            reply = reply.rstrip() + "\n" + link
+        return reply
+    links = list(_INTENT_LINKS.get(intent, []))
+    if intent == "delivery_charge":
+        links = []  # charge answered directly, no link dump
+    elif intent in ("product_buy", "product_price") or \
+            is_availability_question(text):
+        links = [_SITE]
+    for link in links:
         if link not in reply:
             reply = reply.rstrip() + "\n" + link
     return reply
 
 
 def _apply_overrides(text, reply, context=""):
-    """Narrow trained overrides. Each fires only when the customer
-    actually asked that thing — a keyword inside a longer question
-    must never replace the answer to their real question. Exact
-    product replies always win."""
+    """Only the exact salam is deterministic. Every other
+    conversational answer is the AI's own understanding."""
     if "?product=SKU-" in reply or reply.strip() in (
             EXACT_NOT_FOUND_REPLY.strip(), INVALID_SKU_REPLY.strip()):
         return reply
     low = (text or "").lower()
     salam = any(w in low for w in ("assalamu", "salam")) or \
-        "আসসালামু" in text or "সালাম" in text
-    if any(w in low for w in ("অনুমোদন", "ভেরিফাই", "approve")) and any(
-            w in low for w in ("kobe", "কবে", "hobe", "হবে", "korun",
-                               "করুন", "kore den", "করে দেন", "chai",
-                               "চাই", "?", "account", "অ্যাকাউন্ট")):
-        reply = """ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ। ধন্যবাদ স্যার, অ্যাকাউন্ট খোলার জন্য। আপনি একটু অপেক্ষা করুন, খুব শীঘ্রই আপনার অ্যাকাউন্টটি অনুমোদন করে দেওয়া হবে ইনশাআল্লাহ।
-
-আপাতত এই চ্যানেলে যোগ দিন, সব ধরনের আপডেট পেয়ে যাবেন:
-https://whatsapp.com/channel/0029Vb9dGzLFSAtAPMl13C2C"""
-        return reply
-    if ("office" in low or "অফিস" in text) and any(
-            w in low for w in ("kothay", "কোথায়", "address", "ঠিকানা",
-                               "ache", "আছে", "location", "লোকেশন")):
-        reply = "আমাদের অফিস মোহাম্মদপুর, ঢাকা, বাংলাদেশ।"
-    elif ("pai nai" in low or "পাই নাই" in text) and (
-            _is_pure(text, ("pai nai", "পাই নাই", "link", "লিংক"))
-            or "link" in low or "লিংক" in text
-            or "download" in context or "register" in context):
-        reply = "দুঃখিত, আবার পাঠিয়ে দিচ্ছি।\n\n" + LINKS_BLOCK
-    elif any(w in low for w in ("malik ke", "মালিক কে", "founder ke",
-                                "owner ke", "মালিকের নাম", "কার অ্যাপ",
-                                "kar app")):
-        reply = "TawZoon অ্যাপের মালিক শা আলী।"
-    elif any(w in low for w in ("tottho", "তথ্য", "ki ki nibo",
-                                "কি কি নিব", "কী কী নিব", "info ki",
-                                "information ki")) and any(
-            w in low for w in ("customer", "কাস্টমার", "tottho", "তথ্য")):
-        reply = ("কাস্টমারের কাছ থেকে এই তথ্যগুলো নিন:\n\nনাম:\n"
-                 "মোবাইল নাম্বার:\nজেলা:\nথানা/উপজেলা:\nগ্রাম/এলাকা:\n"
-                 "বাসা/হোল্ডিং:\nপ্রোডাক্টের নাম:\nপরিমাণ:")
-    elif low.strip() in ("order", "অর্ডার"):
-        reply = intent_reply("order_help")
+        "আসসালামু" in (text or "") or "সালাম" in (text or "")
     if salam and not reply.startswith("ওয়ালাইকুমুস সালাম"):
         if _is_pure(text, _PURE_PHRASES["greeting"]):
             return ("ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ। কেমন আছেন? "
                     "TawZoon নিয়ে কি জানতে চান?")
-        # Salam plus a real question: return the salam AND answer it.
         reply = "ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ।\n" + reply
     return reply
 
 
-def build_reply(text, has_image=False, image_bytes=None, image_mime=None,
-                image_url=None, context=""):
-    product_reply = find_product_reply(
+def _is_correction(text):
+    """Memory-summary marker only (never writes a reply):
+    remember that the customer corrected us, for AI context."""
+    low = (text or "").lower()
+    return any(m in low for m in (
+        "bhul bujh", "vul bujh", "ভুল বুঝ", "na bhai", "না ভাই",
+        "oita na", "ওইটা না", "ami bolchi", "আমি বলছি",
+        "bujho nai", "বুঝো নাই", "vul reply", "ভুল রিপ্লাই"))
+
+# Explicit join/start gate ONLY (link appending + no-pitch
+# validation). It never writes a reply: conversation is AI.
+_EXPLICIT_JOIN = ("kaj korte chai", "কাজ করতে চাই", "kaj chai",
+                  "কাজ চাই", "join korte", "join korbo", "যোগ দিতে",
+                  "যোগ দিব", "shuru korte", "শুরু করতে",
+                  "kivabe shuru", "কিভাবে শুরু", "কীভাবে শুরু",
+                  "account khul", "অ্যাকাউন্ট খুল", "register",
+                  "রেজিস্ট্রেশন",
+                  "office e giye kaj", "অফিসে গিয়ে কাজ",
+                  "office theke kaj", "অফিস থেকে কাজ",
+                  "kaj shuru", "কাজ শুরু", "reseller hote",
+                  "রিসেলার হতে", "moderator hote", "মডারেটর হতে",
+                  "ami kaj korte cai", "kaj korte cai")
+def _explicit_join(text):
+    low = (text or "").lower()
+    return any(w in low for w in _EXPLICIT_JOIN)
+
+
+def _office_work_text(text):
+    """Office AND work asked, text or voice transcript —
+    both parts must be answered (Mohammadpur + reselling/
+    reference). Explicit join/start is not this."""
+    low = (text or "").lower()
+    if _explicit_join(text):
+        return False
+    return any(w in low for w in ("office", "অফিস", "ofis")) and \
+        any(w in low for w in (
+            "ki kaj", "কি কাজ", "কী কাজ", "kaj koren", "কাজ করেন",
+            "kaj hoy", "কাজ হয়", "ki koren", "কি করেন",
+            "ekhane", "এখানে", "apnara", "আপনারা", "kaj ki",
+            "কাজ কি", "ki hoy", "কি হয়", "কী হয়", "resell",
+            "রিসেল", "kajer", "কাজের"))
+
+
+_REFERENCE_INCOME_REPLY = (
+    "আপনার রেফারেল লিংক দিয়ে কেউ যোগ দিয়ে টিমে কাজ করলে, "
+    "টিমের বিক্রি থেকে কমিশন আপনার অ্যাকাউন্টে যোগ হবে। "
+    "ড্যাশবোর্ডের রেফারেল অংশে আপনার কোড, শেয়ার লিংক আর "
+    "রেফারেল ইনকাম দেখতে পারবেন।")
+_BALANCE_REPLY = (
+    "ড্যাশবোর্ডে ঢুকলেই আপনার ব্যালেন্স দেখতে পারবেন। "
+    "ওখানে মোট কমিশন, মোট উত্তোলন আর পেন্ডিং উত্তোলনও "
+    "দেখা যাবে।")
+
+
+def _reference_income_ask(text, intent=""):
+    low = (text or "").lower()
+    return intent in ("reference", "referral_help") or any(
+        m in low for m in ("reference income", "referral income",
+                           "রেফারেন্স ইনকাম", "রেফারেল ইনকাম",
+                           "reference theke income",
+                           "referral theke income"))
+
+
+def _guard_reply(text, reply, context=""):
+    """Last guard before sending: an office+work answer that
+    omits the work (or is only a generic sorry, live voice
+    defect) is completed with the known fact; a madam/sir
+    correction reply that blames the customer becomes the
+    clean acknowledgement. Everything else passes through."""
+    if (_delivery_charge_ask(text)
+            or detect_intent(text) == "delivery_charge") and \
+            not _delivery_charge_complete(reply):
+        # Live truncation "ঢাকার বাইরে, ম্যাম।" (120 missing):
+        # incomplete delivery answer -> direct fact whole.
+        return DELIVERY_CHARGE_REPLY
+    if _office_work_text(text):
+        if "মোহাম্মদপুর" in reply and any(
+                w in reply for w in ("রিসেলিং", "রেফারেন্স")):
+            return reply
+        if "মোহাম্মদপুর" in reply:
+            return reply.rstrip() + \
+                " এখানে রিসেলিং আর রেফারেন্সের কাজ হয়।"
+        return intent_reply("office_help")
+    _want = _title_correction(text)
+    if _want and (any(m in reply for m in (
+            "আগে বলেননি", "আগে বলেন নাই", "বলেননি কেন",
+            "বলেন নাই কেন", "বলা উচিত ছিল", "আপনার ভুল",
+            "আপনি ভুল বলেছেন", "জানাননি কেন"))
+            or re.search(r"(?:আপনাকে[^।]{0,40})?(?:আর\s+)?কখনো"
+                         r"[^।]{0,40}(?:বলা|ডাকা)\s+হবে\s+না"
+                         r"|আপনাকে\s+আর\s+(?:বলব|ডাকব)\s+না",
+                         reply or "")):
+        # Wrong semantics ("আপনাকে আর কখনো বলা হবে না") or
+        # blame: clean acknowledgement only.
+        return (f"ঠিক আছে, এখন থেকে {_want} বলেই ডাকব। "
+                "বলুন, কী জানতে চান?")
+    if _reference_income_ask(text, detect_intent(text)) and (
+            any(m in reply for m in (
+                "চেক করে জানাচ্ছি", "দেখে বলছি", "দেখে জানাচ্ছি",
+                "জেনে জানাচ্ছি", "জেনে বলছি", "অপেক্ষা করুন",
+                "পরে জানাচ্ছি", "পরে জানাব"))
+            or not any(w in reply for w in (
+                "রেফারেল", "রেফারেন্স", "কমিশন", "টিম"))):
+        # Known fact: direct answer, never a stall.
+        return _REFERENCE_INCOME_REPLY
+    if ("balance" in (text or "").lower()
+            or "ব্যালেন্স" in (text or "")) and re.search(
+            r"(?:লিংকে|ড্যাশবোর্ডে|অংশে|পেজে)\s*।\s*$",
+            reply or ""):
+        return _BALANCE_REPLY
+    return reply
+
+_AI_DOWN = ("একটু চেক করে জানাচ্ছি।",
+            "দাঁড়ান, বিষয়টা দেখে বলছি।",
+            "এক মিনিট, ঠিকটা জেনে জানাচ্ছি।")
+def _ai_down_fallback(context=""):
+    """Providers down: one short honest line, varied — never a
+    saved pitch/FAQ/clarify template."""
+    return _AI_DOWN[(context or "").count("business:") % len(_AI_DOWN)]
+
+
+def _known_topic_fallback(text, intent, context=""):
+    """AI truly unavailable: known facts still get a strong
+    direct answer (Sha Ali 15 Dec evening: weak stall replies
+    after strict validation). Only unknown topics stall.
+    Returns None when no known-topic answer fits."""
+    low = (text or "").lower()
+    ctx = (context or "").lower()
+    if intent == "delivery_charge":
+        return intent_reply("delivery_charge")
+    if intent == "download_help" or any(m in low for m in (
+            "download hocche na", "download korte parsi na",
+            "install hocche na", "ডাউনলোড হচ্ছে না",
+            "ডাউনলোড করতে পারছি না")):
+        return intent_reply("download_help")
+    _want = _title_correction(text)
+    if _want:
+        return (f"ঠিক আছে, এখন থেকে {_want} বলেই ডাকব। "
+                "বলুন, কী জানতে চান?")
+    if _reference_income_ask(text, intent):
+        return _REFERENCE_INCOME_REPLY
+    if intent == "balance_income" or "balance" in low \
+            or "ব্যালেন্স" in (text or ""):
+        return _BALANCE_REPLY
+    if "hoodie" in low or "হুডি" in (text or ""):
+        return ("হুডির দাম ডিজাইন অনুযায়ী আলাদা হয়, তাই কোন "
+                "হুডিটা নিতে চান সেটার ছবি, নাম বা কোডটা "
+                "পাঠাবেন? পেলেই ওইটার সঠিক দাম, সাইজ আর লিংক "
+                "জানিয়ে দিচ্ছি।")
+    if intent in ("product_buy","product_price","products_list","all_products"):
+        return ("কোন প্রোডাক্টটা নিতে চান সেটার ছবি, নাম বা কোডটা "
+                "পাঠাবেন? পেলেই ওইটার সঠিক দাম আর লিংক জানিয়ে "
+                "দিচ্ছি। নিজে দেখতে চাইলে এখান থেকে খুঁজতে পারবেন:\n"
+                "https://tawzoon.ai.studio/")
+    if intent == "office_help" or _office_work_text(text):
+        return intent_reply("office_help")
+    if any(m in low for m in ("assa bujsi", "accha bujhsi",
+            "আচ্ছা বুঝছি", "akhone ki", "ekhon ki hoy",
+            "এখন কি হয়", "এখন কী হয়")):
+        if any(w in ctx for w in ("hoodie", "হুডি", "product",
+                                  "প্রোডাক্ট", "dam", "দাম")):
+            return ("এখন প্রোডাক্টটার ছবি, নাম বা কোডটা পাঠাবেন, "
+                    "নাকি অন্য কিছু জানতে চান?")
+        return "এখন কোনটা জানতে চান, নাকি অন্য কিছু নিয়ে বলবেন?"
+    if any(m in low for m in ("bujlam na", "bujhlam na",
+            "বুঝলাম না", "বুঝি নাই")):
+        return ("সহজ করে আবার বলছি, আগের কথাটার কোন অংশটা "
+                "আবার বুঝিয়ে বলব?")
+    if any(m in low for m in ("malik ke","owner ke","মালিক কে","founder ke")):
+        return "TawZoon-এর মালিক শা আলী। আর কিছু জানতে চাইলে বলবেন।"
+    if intent == "customer_return" or any(m in low for m in (
+            "ferot dile","return dile","ফেরত দিলে","na nile ki hobe",
+            "না নিলে কী হবে","refuse korle")):
+        return ("কাস্টমার প্রোডাক্ট না নিলে বা ফেরত দিলে ওই অর্ডারের "
+                "ডেলিভারি চার্জটা আপনাকে বহন করতে হবে, কোম্পানি "
+                "বহন করবে না। অর্ডারটা ডেলিভারি হয়েছে কিনা আর "
+                "অর্ডার নাম্বারটা জানালে দেখে জানাচ্ছি।")
+    _frustration = (text or "").strip().lower().strip("!.। ") in (
+        "kisu","kichu","na","faltu","jotosob","baje","dhur",
+        "khub baje service","faltu service","কিছু","না","ফালতু")
+    if _frustration:
+        if any(w in ctx for w in ("hoodie","হুডি","product","প্রোডাক্ট")):
+            return ("দুঃখিত, ঠিকমতো বুঝতে পারি নাই। কোন প্রোডাক্টটা "
+                    "নিয়ে বলছিলেন, ছবি, নাম বা কোডটা পাঠাবেন?")
+        _turn = globals().get("_FRUSTRATION_TURN", 0)
+        globals()["_FRUSTRATION_TURN"] = _turn + 1
+        return (
+            "দুঃখিত, কোন বিষয়টা নিয়ে বলছেন একটু নির্দিষ্ট করে বলবেন?",
+            "ঠিক আছে, রাগ করবেন না। কোন জায়গাটায় সমস্যা হচ্ছে বলুন, দেখছি।",
+            "বুঝতে পারছি, ভালো লাগে নাই। ঠিক কোনটা জানতে চান বলুন তো?",
+            "আচ্ছা, আমি শুনছি। প্রোডাক্ট, অর্ডার নাকি কাজ — কোনটা নিয়ে বলবেন?",
+            "দুঃখিত, আবার বলুন তো কোন বিষয়ে সাহায্য লাগবে?",
+        )[_turn % 5]
+    if any(m in low for m in ("k apny", "ke apni", "কে আপনি",
+            "tumi ki ai", "মানুষ নাকি", "manush naki")):
+        return ("আমি TawZoon-এর এজেন্ট, আপনার কথা শুনে "
+                "সাহায্য করছি। বলুন, কী জানতে চান?")
+    return None
+
+
+def build_reply(text, has_image=False, image_bytes=None, image_mime=None, context=""):
+    """AI-first conversation (Sha Ali 15 Dec: no rules here/
+    there — AI understands the customer's words + context and
+    replies short, human, in its own wording).
+
+    Deterministic ONLY: exact product/SKU/picture search +
+    selling price + exact link (find_product_reply), exact
+    salam (override), order steps / emergency facts, human
+    handoff + owner pause gates (handler), duplicate/claim,
+    and exact link appending (_with_links). Greeting, identity,
+    bujlam/mane, office, scolding, frustration, outside topic,
+    correction, category price and every FAQ topic go to the
+    AI with full context + facts; ai.validate_reply enforces
+    short/varied-address/agent/sorry/office/no-pitch/link rules.
+    AI down: one short honest check-kore-janacchi, varied.
+    """
+    product_reply, shot_info = _find_product_reply(
         text, has_image=has_image, image_bytes=image_bytes,
-        image_mime=image_mime, image_url=image_url)
+        image_mime=image_mime)
+    if product_reply and has_image and (shot_info or {}).get(
+            "second_eye_needed") and product_reply in (
+            EXACT_NOT_FOUND_REPLY, PRODUCT_FALLBACK):
+        # OCR read nothing and exact visual search already ran
+        # without an exact win. Second eye is a STRUCTURED
+        # classification only: it may open the AI answer path
+        # solely for a clear text/chat/logo/app picture. A
+        # sellable/unclear item (or any free-form generic
+        # reply) keeps exact-not-found — never "collection
+        # available" for an absent product.
+        clear = classify_clear_nonproduct_picture(
+            image_bytes=image_bytes, image_mime=image_mime,
+            caption=text)
+        if _clear_nonproduct_info(clear):
+            print("Second eye: clear text/logo/chat picture.",
+                  flush=True)
+            shot_info = clear
+            product_reply = None
     if product_reply:
         return product_reply
     intent = detect_intent(text, has_image=has_image)
-    if is_availability_question(text) and not has_image:
-        return "এই প্রোডাক্টটার ছবি বা নামটা পাঠাবেন? দেখেই আছে কিনা জানিয়ে দিচ্ছি।"
-    if has_image and (not text or is_image_followup(text)
-                      or (is_likely_product_query(text) and not any(
-                          w in (text or "").lower()
-                          for w in _SCREEN_HELP))):
-        return EXACT_NOT_FOUND_REPLY
-    if has_image and intent == "screenshot":
+    if intent in _DETERMINISTIC_INTENTS:
+        return intent_reply(intent)  # order steps/emergency facts
+    if has_image:
+        # Non-product screenshot (comment/chat/text/app/other):
+        # AI reads the screenshot text + caption and answers in
+        # that context — never exact-product-not-found. Product
+        # photos never reach here (exact search above unchanged).
+        visible = (shot_info or {}).get("visible_text") or ""
+        if visible or (shot_info or {}).get("kind"):
+            message = (
+                "Customer sent a picture that is NOT a product "
+                "photo (logo/brand mark, comment/chat/text/app "
+                "screen or other picture). Look at it, read ALL "
+                "visible text/logo/context in it, and "
+                "answer the customer caption in that context, in "
+                "Bangla, short and natural. Never say an exact "
+                "product was not found, never invent a product, "
+                "price or SKU. If they ask what products there "
+                "are, say many kinds of products/categories are "
+                "on TawZoon and the home link below shows them "
+                "all; if the screenshot is about reselling/work "
+                "interest, mention wholesale-rate reselling "
+                "briefly. Write no links yourself.\n"
+                f"Screenshot text: {visible}\n"
+                f"Customer caption: {text or '(no caption)'}")
+        else:
+            message = (text or "Customer sent this screenshot. "
+                       "Explain in Bangla what this screen shows "
+                       "and help with it.")
         reply, provider = get_ai_reply(
-            text or "Customer sent this screenshot. Explain in Bangla "
-                    "what this screen shows and help with it.",
-            image_url=image_url, image_bytes=image_bytes,
+            message, image_bytes=image_bytes,
             image_mime=image_mime, context=context)
         if reply:
             print(f"Answered by {provider} (screenshot).", flush=True)
-            return reply
-        return intent_reply(intent)
-    if (text or "").strip().lower().strip("!.। ") in _ACK_ONLY:
-        return "ঠিক আছে। আর কিছু জানতে চাইলে বলবেন, আমি আছি।"
-    if intent in _PURE_PHRASES and _is_pure(text, _PURE_PHRASES[intent]):
-        return intent_reply(intent)
-    if intent in _DETERMINISTIC_INTENTS:
-        return intent_reply(intent)
-    if intent in _PURE_PHRASES:
-        intent = "unknown"
-    reply, provider = get_ai_reply(text, image_url=image_url,
-                                   image_bytes=image_bytes,
-                                   image_mime=image_mime, context=context)
+            out = _with_links(reply, intent, text, context)
+            # Reselling-interest screenshot + products/work ask:
+            # home link (above) plus the work links, as fits.
+            ctx_all = (visible + " " + (text or "")).lower()
+            if intent in ("products_list", "all_products",
+                          "products_work") and any(
+                    w in ctx_all for w in (
+                        "রিসেল", "resell", "পাইকারি",
+                        "কাজ করতে আগ্রহী", "kaj korte")) \
+                    and _DL not in out:
+                if _SITE not in out:
+                    out = out.rstrip() + "\n" + _SITE
+                out = out.rstrip() + "\n\n" + LINKS_BLOCK
+            return out
+        return _with_links(_ai_down_fallback(context), intent, text, context)
+    reply, provider = get_ai_reply(text, context=context)
     if reply:
         print(f"Answered by {provider} (intent={intent}).", flush=True)
-        return _with_links(reply, intent)
-    print(f"AI unavailable, FAQ fallback (intent={intent}).")
-    fallback = intent_reply(intent) if intent != "unknown" else faq_reply(text, has_image=has_image)
-    return _with_links(fallback, intent)
+        return _with_links(_guard_reply(text, reply, context),
+                           intent, text, context)
+    known = _known_topic_fallback(text, intent, context)
+    if known:
+        print(f"AI unavailable, known-topic answer (intent={intent}).")
+        return _with_links(known, intent, text, context)
+    print(f"AI unavailable, short honest fallback (intent={intent}).")
+    return _with_links(_ai_down_fallback(context), intent, text, context)
+
 
 
 def send_typing(recipient_id):

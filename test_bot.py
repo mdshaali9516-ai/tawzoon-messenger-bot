@@ -3,7 +3,7 @@ Run: python3 test_bot.py"""
 import os, sys, time
 os.environ["VERIFY_TOKEN"]="test-verify"; os.environ["PAGE_ACCESS_TOKEN"]="test-token"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import bot, product_search
+import bot, product_search, ai
 SENT=[]
 bot.send_message=lambda to,text: SENT.append((to,text)) or True
 bot.send_typing=lambda rid: None
@@ -41,6 +41,7 @@ for q in ["SKU-32633 product ta ache?","32633 code er product ta den","Premium S
     r=send(payload(q,"777")); check("exact "+q[:20],r and "800 টাকা" in r[0][1] and "941" not in r[0][1] and "?product=SKU-32633" in r[0][1],r)
 bot.RECENT_TRIGGERS.clear(); r=send(payload("SKU-999999 product ta ache?","888"))
 check("invalid sku",bool(r) and "SKU-32633" not in r[0][1],r)
+bot.extract_screenshot_product_info=lambda **k:{}
 bot.visual_search_live=lambda b,m:("found",prod,[])
 bot.RECENT_PRODUCT_REPLIES.clear(); bot.RECENT_TRIGGERS.clear()
 r=send(payload("ei product ta ache?","999",image=True)); check("picture exact",r and "SKU-32633" in r[0][1] and "800" in r[0][1],r)
@@ -48,6 +49,51 @@ r=send(payload("ata ase","999")); check("picture followup no duplicate",r==[],r)
 bot.visual_search_live=lambda b,m:("not_found",None,["hoodie"])
 bot.RECENT_PRODUCT_REPLIES.clear(); bot.RECENT_TRIGGERS.clear()
 r=send(payload(None,"1000",image=True)); check("picture strict not found",r and "SKU-32633" not in r[0][1],r)
+# --- screenshot understanding: visible SKU/name first, visual last ---
+visual_calls=[]
+def visual_not_found(b,m):
+    visual_calls.append(1); return ("not_found",None,["hoodie"])
+bot.visual_search_live=visual_not_found
+def fresh():
+    bot.RECENT_PRODUCT_REPLIES.clear(); bot.RECENT_TRIGGERS.clear(); visual_calls.clear()
+# screenshot with visible SKU (visual would fail on UI screenshot)
+bot.extract_screenshot_product_info=lambda **k:{"kind":"product","sku":"32633","name":"Premium Stylish North Face Hoodie","ambiguous":False,"candidates":[]}
+fresh(); r=send(payload("eta ache?","4001",image=True))
+check("screenshot visible SKU exact",r and "SKU-32633" in r[0][1] and "800 টাকা" in r[0][1] and "941" not in r[0][1] and "?product=SKU-32633" in r[0][1] and not visual_calls,r)
+# screenshot with visible exact title only
+bot.extract_screenshot_product_info=lambda **k:{"kind":"product","sku":"","name":"Premium Stylish North Face Hoodie","ambiguous":False,"candidates":[]}
+fresh(); r=send(payload(None,"4002",image=True))
+check("screenshot visible name exact",r and "SKU-32633" in r[0][1] and "800 টাকা" in r[0][1] and not visual_calls,r)
+# visible title but catalog returns a DIFFERENT (similar) product: never claim
+bot.search_live_product_result=lambda text:("found",{"name":"Premium Stylish Hoodie Jacket","sku":"SKU-11111","price":900,"stock_status":"in_stock","sizes":[],"url":"https://tawzoon.ai.studio/?product=SKU-11111"})
+fresh(); r=send(payload(None,"4003",image=True))
+check("screenshot similar name not claimed",r and "SKU-11111" not in r[0][1] and "900" not in r[0][1] and visual_calls,r)
+bot.search_live_product_result=lambda text:("found",prod) if "32633" in text or "Hoodie" in text else ("not_found",None)
+# visible SKU not in TawZoon + no title: visual exact still tried, then honest not-found
+bot.extract_screenshot_product_info=lambda **k:{"kind":"product","sku":"999999","name":"","ambiguous":False,"candidates":[]}
+fresh(); r=send(payload(None,"4004",image=True))
+check("screenshot unknown SKU no false claim",r and "SKU-32633" not in r[0][1] and visual_calls,r)
+# several products, no clear main: ask which, claim none
+bot.extract_screenshot_product_info=lambda **k:{"kind":"product","sku":"","name":"","ambiguous":True,"candidates":[{"sku":"32633","name":"Premium Stylish North Face Hoodie"},{"sku":"19772","name":"Pure Cotton full Sleeve Check Shirt"}]}
+fresh(); r=send(payload("dam koto","4005",image=True))
+check("screenshot ambiguous asks which",r and "কোন প্রোডাক্টটা" in r[0][1] and "SKU-32633" in r[0][1] and "SKU-19772" in r[0][1] and "?product=" not in r[0][1] and "800" not in r[0][1] and not visual_calls,r)
+# plain photo, no visible text: visual exact search
+bot.extract_screenshot_product_info=lambda **k:{"kind":"product","sku":"","name":"","ambiguous":False,"candidates":[]}
+bot.visual_search_live=lambda b,m:("found",prod,[])
+fresh(); r=send(payload(None,"4006",image=True))
+check("photo no text visual exact",r and "SKU-32633" in r[0][1] and "800" in r[0][1],r)
+# app screenshot: AI answers from screen, no product claim, no WhatsApp number
+bot.extract_screenshot_product_info=lambda **k:{"kind":"app_ui","sku":"","name":"","ambiguous":False,"candidates":[],"visible_text":"Dashboard balance"}
+bot.get_ai_reply=lambda *a,**k:("এটা ড্যাশবোর্ড স্ক্রিন, এখানে ব্যালেন্স দেখা যাচ্ছে।","mock")
+fresh(); r=send(payload("eta bujhi na","4007",image=True))
+check("app screenshot understood",r and "ড্যাশবোর্ড" in r[0][1] and "01337176925" not in r[0][1],r)
+bot.get_ai_reply=lambda *a,**k:(None,None)
+# extraction parser: fenced JSON, phone never a SKU, candidates kept
+info=ai.parse_screenshot_extraction('```json\n{"kind":"product","sku":"01337176925","name":"Hoodie","ambiguous":false,"candidates":[]}\n```')
+check("parser phone not sku",info.get("sku")=="" and info.get("name")=="Hoodie",info)
+info=ai.parse_screenshot_extraction('{"kind":"product","sku":"SKU-32633","name":"Premium Stylish North Face Hoodie","ambiguous":true,"candidates":[{"sku":"32633","name":"A"},{"sku":"19772","name":"B"}]}')
+check("parser ambiguous clears main",info.get("ambiguous") is True and info.get("sku")=="" and len(info.get("candidates"))==2,info)
+check("parser garbage empty",ai.parse_screenshot_extraction("sorry no") == {},"")
 r=send(payload("manush er sathe kotha bolbo","2000"))
 check("handoff with number",r and "01337176925" in r[0][1] and "অপেক্ষা" in r[0][1],r)
 r=send(payload("hello","2000")); check("handoff pause",r==[],r)

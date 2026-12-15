@@ -37,6 +37,7 @@
 # ============================================================
 
 import base64
+import json
 import os
 import re
 
@@ -183,7 +184,7 @@ def provider_slots():
 # ------------------------------------------------------------
 #  PROVIDER CALLS
 # ------------------------------------------------------------
-def _ask_gemini(api_key, model, message, image_url=None, image_bytes=None, image_mime=None, system_prompt=None):
+def _ask_gemini(api_key, model, message, image_url=None, image_bytes=None, image_mime=None, system_prompt=None, temperature=0.4, timeout=6):
     parts = [{"text": message or "Customer sent this screenshot. Reply helpfully in Bangla."}]
     if image_bytes:
         parts.append({"inline_data": {"mime_type": image_mime or "image/jpeg",
@@ -208,9 +209,9 @@ def _ask_gemini(api_key, model, message, image_url=None, image_bytes=None, image
             json={
                 "system_instruction": {"parts": [{"text": system_prompt or SYSTEM_PROMPT}]},
                 "contents": [{"role": "user", "parts": parts}],
-                "generationConfig": {"temperature": 0.4, "maxOutputTokens": 400},
+                "generationConfig": {"temperature": temperature, "maxOutputTokens": 400},
             },
-            timeout=6,
+            timeout=timeout,
         )
     except requests.RequestException as error:
         print(f"Gemini failed: {error}")
@@ -225,7 +226,7 @@ def _ask_gemini(api_key, model, message, image_url=None, image_bytes=None, image
         return None
 
 
-def _ask_openai_compatible(api_key, base_url, model, name, message, image_url=None):
+def _ask_openai_compatible(api_key, base_url, model, name, message, image_url=None, system_prompt=None, temperature=0.4):
     if image_url:
         content = [
             {"type": "text",
@@ -242,10 +243,10 @@ def _ask_openai_compatible(api_key, base_url, model, name, message, image_url=No
             json={
                 "model": model,
                 "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "system", "content": system_prompt or SYSTEM_PROMPT},
                     {"role": "user", "content": content},
                 ],
-                "temperature": 0.4,
+                "temperature": temperature,
                 "max_tokens": 400,
             },
             timeout=6,
@@ -263,32 +264,149 @@ def _ask_openai_compatible(api_key, base_url, model, name, message, image_url=No
 
 
 
-EXTRACT_PROMPT = """You extract a product search query from a customer image.
-Reply with ONLY one short line: the exact visible product name and/or SKU/code
-if readable; otherwise the clearest product type + colour + key visible words.
-No greeting, no explanation, no price guess, no link. If nothing product-like
-is visible, reply exactly: NONE"""
+EXTRACT_PROMPT = """You read a customer image/screenshot for TawZoon.
+The image may be a plain product photo, OR a screenshot of a product
+page/post/app screen containing the product picture plus visible UI
+text (title, SKU/code, price, buttons, other products).
+Reply with ONLY one JSON object, no markdown, no explanation:
+{"kind":"product|app_ui|other","sku":"","name":"","name_truncated":false,
+ "ambiguous":false,"candidates":[{"sku":"","name":""}],
+ "visible_text":""}
+Rules:
+- Read ONLY text actually visible in the image (OCR). Never guess a
+  product name/SKU from how the product looks, and never invent text.
+- sku: the visible product code of the MAIN product exactly as shown
+  (e.g. SKU-32633 or 32633). A phone number, price, date, order id or
+  page/profile id is NOT a sku. Empty if no product code is readable.
+- name: the visible exact product title of the MAIN product, copied
+  word for word. Empty if no title is readable. If the title is cut
+  off with ... or partly hidden, copy what is visible and set
+  name_truncated true.
+- MAIN product = the largest/central product, the one whose page/post
+  this is, or the one the customer caption points to.
+- If several different products are shown (grid/list/related items)
+  and no single main product is clear, set ambiguous true, leave
+  sku/name empty, and list up to 4 visible products in candidates
+  with their visible sku/name. If one main product IS clear, set
+  ambiguous false and ignore smaller/related products.
+- kind product: a product photo or product page/post screenshot.
+  kind app_ui: an app/website screen with no single product for sale
+  (dashboard, orders, balance, login, error, settings...).
+  kind other: anything else.
+- visible_text: short copy of the key visible words that explain the
+  screen (max 200 chars). Do not include phone numbers.
+- Plain product photo with no readable text: kind product, sku and
+  name empty, ambiguous false."""
+
+
+def _clean_sku(value):
+    """Visible product code only; never a phone/price/date number."""
+    raw = str(value or "").strip().upper()
+    raw = raw.translate(str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789"))
+    m = re.search(r"\b(?:SKU|TNX)\s*[-:#]?\s*([A-Z0-9][A-Z0-9-]{2,})\b", raw)
+    if m:
+        return m.group(1)
+    m = re.fullmatch(r"(\d{4,7})", raw)
+    return m.group(1) if m else ""
+
+
+def _clean_name(value):
+    name = re.sub(r"\s+", " ", str(value or "")).strip(" \"'।,")
+    if name.upper() in ("NONE", "NULL", "N/A"):
+        return ""
+    return name[:160]
+
+
+def parse_screenshot_extraction(reply):
+    """Vision reply -> validated dict, or {} if unusable.
+
+    Only visible-text facts survive: a sanitised SKU, an exact
+    visible title, ambiguity + candidates, and the screen kind.
+    """
+    if not reply:
+        return {}
+    text = str(reply).strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.I)
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return {}
+    try:
+        data = json.loads(text[start:end + 1])
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    kind = str(data.get("kind") or "").strip().lower()
+    if kind not in ("product", "app_ui", "other"):
+        kind = "product" if (data.get("sku") or data.get("name")) else ""
+    candidates, seen = [], set()
+    for item in data.get("candidates") or []:
+        if not isinstance(item, dict):
+            continue
+        cand = {"sku": _clean_sku(item.get("sku")),
+                "name": _clean_name(item.get("name"))}
+        key = (cand["sku"], cand["name"].lower())
+        if (cand["sku"] or cand["name"]) and key not in seen:
+            seen.add(key)
+            candidates.append(cand)
+    ambiguous = data.get("ambiguous") is True and len(candidates) > 1
+    return {
+        "kind": kind,
+        "sku": "" if ambiguous else _clean_sku(data.get("sku")),
+        "name": "" if ambiguous else _clean_name(data.get("name")),
+        "name_truncated": data.get("name_truncated") is True,
+        "ambiguous": ambiguous,
+        "candidates": candidates[:4],
+        "visible_text": re.sub(r"\s+", " ",
+                               str(data.get("visible_text") or ""))[:200],
+    }
+
+
+def extract_screenshot_product_info(image_bytes=None, image_mime=None,
+                                    caption="", image_url=None):
+    """Vision OCR of a screenshot/photo -> parse_screenshot_extraction.
+
+    Gemini slots first (inline image); OpenAI-compatible slots are
+    tried with the image URL when Gemini is unavailable. Returns {}
+    when no vision provider answers — the caller then falls back to
+    site visual search. This only extracts visible text; a product
+    is claimed only after an exact live catalog match.
+    """
+    if not image_bytes and not image_url:
+        return {}
+    message = ("Read this customer image/screenshot and return the JSON."
+               + (f" Customer caption: {caption}" if caption else ""))
+    slots = provider_slots()
+    for name, kind, key, base_url, model in slots:
+        if kind != "gemini":
+            continue
+        reply = _ask_gemini(key, model, message, image_url=image_url,
+                            image_bytes=image_bytes, image_mime=image_mime,
+                            system_prompt=EXTRACT_PROMPT,
+                            temperature=0, timeout=15)
+        info = parse_screenshot_extraction(reply)
+        if info:
+            return info
+    if image_url:
+        for name, kind, key, base_url, model in slots:
+            if kind == "gemini":
+                continue
+            reply = _ask_openai_compatible(
+                key, base_url, model, name, message, image_url=image_url,
+                system_prompt=EXTRACT_PROMPT, temperature=0)
+            info = parse_screenshot_extraction(reply)
+            if info:
+                return info
+    return {}
 
 
 def extract_product_query_from_image(image_bytes=None, image_mime=None, caption=""):
-    """Gemini vision: image -> product name/SKU query, or ''.
+    """Back-compat wrapper: visible SKU/name query, or ''."""
+    info = extract_screenshot_product_info(image_bytes, image_mime, caption)
+    if info.get("sku"):
+        return "SKU-" + info["sku"]
+    return info.get("name") or ""
 
-    This only produces a search query. A product is claimed only
-    after product_search finds an exact live catalog match.
-    """
-    if not image_bytes:
-        return ""
-    message = ("Extract the product name/SKU search query from this image."
-               + (f" Customer caption: {caption}" if caption else ""))
-    for name, kind, key, base_url, model in provider_slots():
-        if kind != "gemini":
-            continue
-        reply = _ask_gemini(key, model, message, image_bytes=image_bytes,
-                            image_mime=image_mime, system_prompt=EXTRACT_PROMPT)
-        if reply:
-            line = reply.strip().splitlines()[0].strip().strip('"')
-            return "" if line.upper() == "NONE" else line[:120]
-    return ""
 
 def get_ai_reply(message, image_url=None, customer_name="", image_bytes=None, image_mime=None):
     """Ask first 3 AI slots in parallel, take fastest good reply."""

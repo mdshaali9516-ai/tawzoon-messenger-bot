@@ -745,6 +745,105 @@ def visual_search_live(image_bytes, image_mime="image/jpeg"):
     return ("not_found" if any_ok else "unavailable"), None, keywords
 
 
+def _alternate_images(im):
+    """Alternate band/compression views for the second-pass scan.
+
+    Round 4 live: maroon Ferrari screenshot was OCR-classified
+    app/other, so visual search never ran and the AI gave a
+    generic pitch. The retry must not depend on the same single
+    crop/compression that just failed: band crop, side-trimmed
+    band, centre square, and a recompressed/downscaled band each
+    get pixel-verified against catalog images."""
+    w, h = im.size
+    crops = _screenshot_crops(im)
+    band = crops[0] if crops else im
+    bw, bh = band.size
+    alts = [band]
+    if bw > 80:
+        alts.append(band.crop((int(bw * .04), 0, int(bw * .96), bh)))
+    side = min(bw, bh)
+    alts.append(band.crop(((bw - side) // 2, (bh - side) // 2,
+                           (bw + side) // 2, (bh + side) // 2)))
+    try:
+        import io
+        from PIL import Image
+        small = band.copy(); small.thumbnail((640, 640))
+        alts.append(Image.open(io.BytesIO(
+            _jpeg_bytes(small, 70))).convert("RGB"))
+        full = im.copy(); full.thumbnail((720, 720))
+        alts.append(Image.open(io.BytesIO(
+            _jpeg_bytes(full, 80))).convert("RGB"))
+    except Exception:
+        pass
+    return alts
+
+
+def _detail_if_pixel_claim(ranked_img):
+    """Strict pixel claim -> detail-verified product, else None.
+    Same thresholds/margin as visual_search_live; similar or
+    absent products stay unclaimed."""
+    if not ranked_img:
+        return None
+    mse, corr, top = ranked_img[0]
+    second = ranked_img[1] if len(ranked_img) > 1 else None
+    margin = (second is None or second[0] >= mse * 1.3
+              or second[1] <= corr - 0.04)
+    print(f"Second-pass verify best {top['sku']} mse={mse:.4f} "
+          f"corr={corr:.3f}", flush=True)
+    if mse <= 0.012 and corr >= 0.88 and margin:
+        status, detail = fetch_product_detail(top["sku"])
+        if status == "found" and detail and detail.get("sku") \
+                and detail["sku"].upper() == top["sku"].upper():
+            detail["is_exact_match"] = True
+            return detail
+    return None
+
+
+def deterministic_pixel_scan(image_bytes, image_mime="image/jpeg",
+                             keywords=()):
+    """Second pass: category/pixel scan over alternate bands and
+    compressions, no visual-API or OCR dependence. Returns a
+    detail-verified exact product or None (never similar)."""
+    if not image_bytes:
+        return None
+    try:
+        import io
+        from PIL import Image
+        im = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    except Exception:
+        return None
+    kw_terms = []
+    for kw in keywords or ():
+        for word in re.findall(r"[a-z]{4,}", str(kw).lower()):
+            if word not in kw_terms and word not in (
+                    "winter", "premium", "stylish", "mens", "men"):
+                kw_terms.append(word)
+    scan = kw_terms + [t for t in ("hoodie", "jacket", "shirt",
+                                   "pant", "panjabi", "shoes",
+                                   "saree", "watch", "bag")
+                       if t not in kw_terms]
+    alts = _alternate_images(im)
+    for term in scan[:6]:
+        try:
+            candidates = _catalog_candidates([term], [])
+        except Exception as exc:
+            print(f"Second-pass scan {term} failed: {exc}", flush=True)
+            continue
+        if not candidates:
+            continue
+        for alt in alts:
+            try:
+                ranked = _verify_by_catalog_images(alt, candidates, set())
+            except Exception as exc:
+                print(f"Second-pass verify failed: {exc}", flush=True)
+                continue
+            detail = _detail_if_pixel_claim(ranked)
+            if detail:
+                print(f"Second-pass scan claimed via {term}", flush=True)
+                return detail
+    return None
+
+
 def format_product_reply(product):
     """Correct live info + exact product link. No work links."""
     if not product:

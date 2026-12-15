@@ -12,6 +12,7 @@ bot.get_ai_reply=lambda *a,**k:(None,None)
 NAMES={}
 bot.customer_name=lambda sid: NAMES.get(sid,"Rahim")
 bot.fetch_image_bytes=lambda url:(b"fakejpg","image/jpeg")
+bot.deterministic_pixel_scan=lambda *a,**k:None
 client=bot.app.test_client(); n=[0]; fails=[]; total=[0]
 def payload(text=None,sender="111",image=False):
     n[0]+=1; msg={"mid":f"m{n[0]}"}
@@ -87,6 +88,7 @@ bot.visual_search_live=lambda b,m:("found",prod,[])
 fresh(); r=send(payload(None,"4006",image=True))
 check("photo no text visual exact",r and "SKU-32633" in r[0][1] and "800" in r[0][1],r)
 # app screenshot: AI answers from screen, no product claim, no WhatsApp number
+bot.visual_search_live=lambda b,m:("not_found",None,[])
 bot.extract_screenshot_product_info=lambda **k:{"kind":"app_ui","sku":"","name":"","ambiguous":False,"candidates":[],"visible_text":"Dashboard balance"}
 bot.get_ai_reply=lambda *a,**k:("এটা ড্যাশবোর্ড স্ক্রিন, এখানে ব্যালেন্স দেখা যাচ্ছে।","mock")
 fresh(); r=send(payload("eta bujhi na","4007",image=True))
@@ -267,6 +269,70 @@ bot.RECENT_TRIGGERS.clear(); r=send(payload_url("9207",text="ata ase"))
 check("round4 stale followup asks photo no stale product",
       len(r)==1 and "ছবিটা আবার পাঠাবেন" in r[0][1] and "SKU-" not in r[0][1],r)
 bot.build_reply=_orig_build; bot.FOLLOWUP_WAIT_SECONDS=90
+
+
+# --- round 5: maroon generic pitch must never happen ---
+# Live round 4: maroon Ferrari single but generic AI description,
+# no SKU/price/link. OCR app/other short-circuited visual search.
+_pitch=lambda *a,**k:("Ferrari hoodie resell korte parben, download korun","mock")
+bot.get_ai_reply=_pitch
+bot.extract_screenshot_product_info=lambda **k:{"kind":"other","sku":"","name":"","ambiguous":False,"candidates":[]}
+bot.visual_search_live=lambda b,m:("found",prod,["hoodie"])
+fresh(); r=send(payload("ata ase","9301",image=True))
+check("round5 OCR other visual exact no pitch",
+      len(r)==1 and "SKU-32633" in r[0][1] and "800" in r[0][1]
+      and "resell" not in r[0][1],r)
+# OCR app_ui + visual fails + second-pass scan claims
+bot.extract_screenshot_product_info=lambda **k:{"kind":"app_ui","sku":"","name":"","ambiguous":False,"candidates":[]}
+bot.visual_search_live=lambda b,m:("not_found",None,["hoodie"])
+bot.deterministic_pixel_scan=lambda b,m,keywords=():prod
+fresh(); r=send(payload("ata ase","9302",image=True))
+check("round5 OCR app second-pass exact",
+      len(r)==1 and "SKU-32633" in r[0][1] and "resell" not in r[0][1],r)
+# visual exception + OCR exception -> second pass still claims
+def _boom(*a,**k): raise RuntimeError("api down")
+bot.extract_screenshot_product_info=_boom
+bot.visual_search_live=_boom
+fresh(); r=send(payload("ata ase","9303",image=True))
+check("round5 OCR+visual exception second-pass exact",
+      len(r)==1 and "SKU-32633" in r[0][1],r)
+# everything fails: exact-not-found + home + WhatsApp only, single
+bot.extract_screenshot_product_info=lambda **k:{"kind":"product","sku":"","name":"","ambiguous":False,"candidates":[]}
+bot.visual_search_live=lambda b,m:("unavailable",None,[])
+bot.deterministic_pixel_scan=lambda *a,**k:None
+fresh(); r=send(payload("ata ase","9304",image=True))
+check("round5 final fallback exact-not-found home number",
+      len(r)==1 and "exact প্রোডাক্টটা" in r[0][1]
+      and "https://tawzoon.ai.studio/" in r[0][1]
+      and "01337176925" in r[0][1] and "resell" not in r[0][1]
+      and "download" not in r[0][1] and "register" not in r[0][1]
+      and "?product=" not in r[0][1],r)
+# genuine screen-help app screenshot still explained, after scan fails
+bot.extract_screenshot_product_info=lambda **k:{"kind":"app_ui","sku":"","name":"","ambiguous":False,"candidates":[],"visible_text":"Dashboard"}
+bot.get_ai_reply=lambda *a,**k:("এটা ড্যাশবোর্ড স্ক্রিন।","mock")
+fresh(); r=send(payload("eta bujhi na","9305",image=True))
+check("round5 screen-help still explained",
+      len(r)==1 and "ড্যাশবোর্ড" in r[0][1] and "01337176925" not in r[0][1],r)
+bot.get_ai_reply=lambda *a,**k:(None,None)
+# deterministic scan: alternate views, strict claim / absent reject
+_seen_alts=[]
+_orig_cand,_orig_verify,_orig_detail=(product_search._catalog_candidates,
+    product_search._verify_by_catalog_images,product_search.fetch_product_detail)
+product_search._catalog_candidates=lambda kw,skus:[prod] if kw==["hoodie"] else []
+def _verify_alt(im,cands,prio):
+    _seen_alts.append(im.size); return [(0.004,0.95,prod)]
+product_search._verify_by_catalog_images=_verify_alt
+product_search.fetch_product_detail=lambda code:("found",prod)
+_buf=_io.BytesIO(); _shot.save(_buf,"JPEG",quality=85)
+_p=product_search.deterministic_pixel_scan(_buf.getvalue(),"image/jpeg")
+check("round5 scan claims alternate band",
+      _p is not None and _p["sku"]=="SKU-32633" and _seen_alts,_p)
+product_search._verify_by_catalog_images=lambda im,cands,prio:[(0.05,0.1,prod)]
+_p=product_search.deterministic_pixel_scan(_buf.getvalue(),"image/jpeg")
+check("round5 scan absent not claimed",_p is None,_p)
+product_search._catalog_candidates=_orig_cand
+product_search._verify_by_catalog_images=_orig_verify
+product_search.fetch_product_detail=_orig_detail
 
 print(f"\n{total[0]} checks, {len(fails)} failures")
 sys.exit(1 if fails else 0)

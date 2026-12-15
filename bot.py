@@ -14,7 +14,7 @@ from product_search import (EXACT_NOT_FOUND_REPLY,
     FALLBACK_REPLY as PRODUCT_FALLBACK, INVALID_SKU_REPLY,
     extract_sku, format_product_reply, is_likely_product_query,
     normalize, search_live_product, search_live_product_result,
-    visual_search_live, fetch_catalog)
+    visual_search_live, fetch_catalog, deterministic_pixel_scan)
 from faq import detect_intent, intent_reply, faq_reply, LINKS_BLOCK
 load_dotenv()
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "")
@@ -274,7 +274,7 @@ def _handle_locked(sender,message,claimed_state=None):
     except Exception:
         # Claimer must always send the one reply; other handlers
         # have already suppressed themselves for this picture.
-        reply=PRODUCT_FALLBACK if is_image else faq_reply(text)
+        reply=EXACT_NOT_FOUND_REPLY if is_image else faq_reply(text)
     intent=detect_intent(text,has_image=is_image)
     if intent in ("kaj_reseller","moderator","salary","money","team","reference","products_work"):
         if LINKS_BLOCK not in reply:
@@ -282,7 +282,9 @@ def _handle_locked(sender,message,claimed_state=None):
         LINKS_SENT.add(sender)
     if "tawzoon.ai.studio/download" in reply: LINKS_SENT.add(sender)
     low=text.lower()
-    if "অনুমোদন" in text or "ভেরিফাই" in text or "approve" in low:
+    if is_image and "?product=SKU-" in reply:
+        pass  # exact product reply wins over caption keyword rules
+    elif "অনুমোদন" in text or "ভেরিফাই" in text or "approve" in low:
         reply="ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ। ধন্যবাদ স্যার, অ্যাকাউন্ট খোলার জন্য। আপনি একটু অপেক্ষা করুন, খুব শীঘ্রই আপনার অ্যাকাউন্টটি অনুমোদন করে দেওয়া হবে ইনশাআল্লাহ।\n\nআপাতত এই চ্যানেলে যোগ দিন, সব ধরনের আপডেট পেয়ে যাবেন:\nhttps://whatsapp.com/channel/0029Vb9dGzLFSAtAPMl13C2C"
     elif "office" in low or "অফিস" in text:
         reply="স্যার, আমাদের অফিস মোহাম্মদপুর, ঢাকা, বাংলাদেশ।"
@@ -438,6 +440,41 @@ def _ambiguous_screenshot_reply(candidates):
             + "\n".join(lines))
 
 
+_SCREEN_HELP = ("bujhi na", "bujhina", "বুঝি না", "বুঝতেছি না",
+                "help", "সাহায্য", "problem", "সমস্যা", "error",
+                "dashboard", "ড্যাশবোর্ড", "kivabe", "কিভাবে",
+                "ki korbo", "কি করব", "screen", "স্ক্রিন")
+
+
+def _second_pass_product(image_bytes, image_mime, keywords=()):
+    """Deterministic category/pixel retry (alternate bands /
+    compression). Round 4 maroon: OCR said app/other, visual
+    never ran, AI pitched generically. This pass depends on
+    neither OCR nor the visual API. Exact product or None."""
+    try:
+        product = deterministic_pixel_scan(
+            image_bytes, image_mime, keywords=keywords)
+    except Exception as exc:
+        print(f"Second-pass scan failed: {exc}", flush=True)
+        return None
+    return format_product_reply(product) if product else None
+
+
+def _visual_then_second_pass(image_bytes, image_mime):
+    """Visual search; on fail/exception, deterministic retry.
+    Returns (reply_or_None, status)."""
+    status, keywords = "unavailable", []
+    try:
+        status, product, keywords = visual_search_live(
+            image_bytes, image_mime)
+        if status == "found" and product:
+            return format_product_reply(product), status
+    except Exception as exc:
+        print(f"Visual search failed: {exc}", flush=True)
+    reply = _second_pass_product(image_bytes, image_mime, keywords)
+    return reply, status
+
+
 def find_product_reply(text, has_image=False, image_bytes=None,
                        image_mime=None, image_url=None):
     """Exact live product reply, invalid-code reply, fallback, or None.
@@ -469,13 +506,28 @@ def find_product_reply(text, has_image=False, image_bytes=None,
             reply = _strict_name_reply(text)
             if reply:
                 return reply
-        info = extract_screenshot_product_info(
-            image_bytes=image_bytes, image_mime=image_mime,
-            caption=text, image_url=image_url) or {}
+        try:
+            info = extract_screenshot_product_info(
+                image_bytes=image_bytes, image_mime=image_mime,
+                caption=text, image_url=image_url) or {}
+        except Exception as exc:
+            print(f"Screenshot OCR failed: {exc}", flush=True)
+            info = {}
         if info.get("kind") in ("app_ui", "other") and not (
                 info.get("sku") or info.get("name")
                 or info.get("candidates")):
-            return None  # screenshot understood: not a product sale
+            # OCR app/other is NOT proof (round 4 maroon product
+            # screenshot misclassified -> generic AI pitch, no
+            # SKU/link). Deterministic search decides first.
+            reply, _status = _visual_then_second_pass(
+                image_bytes, image_mime)
+            if reply:
+                return reply
+            low_caption = (text or "").lower()
+            if any(w in low_caption for w in _SCREEN_HELP) \
+                    and not is_image_followup(text):
+                return None  # genuine screen-help: AI explains it
+            return EXACT_NOT_FOUND_REPLY
         if info.get("ambiguous"):
             cand_skus = {c["sku"] for c in info.get("candidates") or []
                           if c.get("sku")}
@@ -487,10 +539,10 @@ def find_product_reply(text, has_image=False, image_bytes=None,
                     return reply
             # Several products: try exact visual/category match
             # first; ask which only if that also fails.
-            status, product, keywords = visual_search_live(
+            reply, _status = _visual_then_second_pass(
                 image_bytes, image_mime)
-            if status == "found" and product:
-                return format_product_reply(product)
+            if reply:
+                return reply
             return _ambiguous_screenshot_reply(info.get("candidates") or [])
         if info.get("sku"):
             reply = _strict_sku_reply(info["sku"])
@@ -502,14 +554,17 @@ def find_product_reply(text, has_image=False, image_bytes=None,
             reply = _strict_name_reply(info["name"])
             if reply:
                 return reply
-        status, product, keywords = visual_search_live(image_bytes, image_mime)
-        if status == "found" and product:
-            return format_product_reply(product)
+        reply, status = _visual_then_second_pass(
+            image_bytes, image_mime)
+        if reply:
+            return reply
         # STRICT: detected keywords / extracted names must never
-        # claim a similar product as the pictured one.
-        if status == "not_found":
-            return EXACT_NOT_FOUND_REPLY
-        return PRODUCT_FALLBACK
+        # claim a similar product as the pictured one. Final
+        # fallback is exact-not-found + home (+ WhatsApp number
+        # appended by the caller) — never a generic AI pitch.
+        if not image_bytes:
+            return PRODUCT_FALLBACK
+        return EXACT_NOT_FOUND_REPLY
     if sku:
         status, product = search_live_product_result(text)
         if status == "found" and product:
@@ -550,6 +605,11 @@ def build_reply(text, has_image=False, image_bytes=None, image_mime=None,
     if product_reply:
         return product_reply
     intent = detect_intent(text, has_image=has_image)
+    if has_image and (not text or is_image_followup(text)
+                      or (is_likely_product_query(text) and not any(
+                          w in (text or "").lower()
+                          for w in _SCREEN_HELP))):
+        return EXACT_NOT_FOUND_REPLY
     if has_image and intent == "screenshot":
         # App/other screenshot: answer from what it shows.
         reply, provider = get_ai_reply(

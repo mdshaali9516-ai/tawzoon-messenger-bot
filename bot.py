@@ -1,282 +1,384 @@
-import re
 # ============================================================
-#  TawZoon Messenger Bot (NEW, 14 Dec 2026)
-#  Page: TawZoon, Page ID 370627092795447
-#
-#  A customer writes to the Page. The bot understands the
-#  message first (intent), then replies in Bangla only —
-#  the name TawZoon always in English letters.
-#
-#  HOW A REPLY IS CHOSEN:
-#    1. Known intent (greeting, kaj/reseller, moderator,
-#       salary confusion, registration/download help,
-#       reference, team, product/price, emergency)
-#       -> built-in human Bangla reply (faq.py), links
-#          always correct, no hashtags.
-#    2. Screenshot or unknown/complex message
-#       -> AI chain (ai.py): multiple Gemini keys, Groq,
-#          OpenRouter, any custom provider — 6-7+ slots,
-#          first good Bangla reply wins.
-#    3. Every AI slot failed -> faq.py fallback reply.
-#  A reply therefore NEVER fails. Exactly one reply per
-#  customer message.
-#
-#  SECRETS (env vars only, Sha Ali pastes them himself):
-#    VERIFY_TOKEN, PAGE_ACCESS_TOKEN, APP_SECRET (optional)
-#    AI keys: see ai.py / .env.example. Never hardcode,
-#    never send in chat/screenshot.
-#
-#  RUN: pip install -r requirements.txt && python bot.py
-#  DEPLOY: see README.md (GitHub -> Railway -> webhook).
+#  TawZoon Messenger Bot — updated 15 Dec 2026 mirroring
+#  WhatsApp bot behaviour. Page ID 370627092795447.
+#  Difference: Messenger DOES give WhatsApp 01337176925 for
+#  human handoff / product buyer. Secrets env only.
 # ============================================================
-
-import hashlib
-import hmac
-import os
-import sys
+import hashlib, hmac, os, re, sys, threading, time
 from collections import deque
-
 import requests
 from dotenv import load_dotenv
 from flask import Flask, request
-
-from ai import get_ai_reply
+from ai import get_ai_reply, extract_product_query_from_image
+from product_search import (EXACT_NOT_FOUND_REPLY,
+    FALLBACK_REPLY as PRODUCT_FALLBACK, INVALID_SKU_REPLY,
+    extract_sku, format_product_reply, is_likely_product_query,
+    search_live_product, search_live_product_result, visual_search_live)
 from faq import detect_intent, intent_reply, faq_reply, LINKS_BLOCK
-
 load_dotenv()
-
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "")
 PAGE_ACCESS_TOKEN = os.getenv("PAGE_ACCESS_TOKEN", "")
 APP_SECRET = os.getenv("APP_SECRET", "")
 PORT = int(os.getenv("PORT", "5000"))
-
-PAGE_ID = "370627092795447"  # TawZoon Page ("Marketplace" is only a nickname)
+PAGE_ID = "370627092795447"
 SEND_API_URL = "https://graph.facebook.com/v21.0/me/messages"
-
-# Meta sometimes sends the same message twice — remember the
-# last 500 message IDs so a customer never gets two replies.
+WHATSAPP_NUMBER = "01337176925"
 SEEN_MESSAGE_IDS = deque(maxlen=500)
-# Customers who asked for a human: bot stops replying to them
-# so Sha Ali / support team can take over that chat.
-HUMAN_PAUSED = {}  # sender -> expiry time
-import time as _time
+HUMAN_PAUSED = {}
 LINKS_SENT = set()
-
-
-def already_seen(mid):
-    if mid in SEEN_MESSAGE_IDS:
-        return True
-    SEEN_MESSAGE_IDS.append(mid)
-    return False
-
-
+RECENT_IMAGES = {}
+RECENT_IMAGE_TTL = 600
+RECENT_TRIGGERS = {}
+IMAGE_DEDUPE_TTL = 120
+TEXT_DEDUPE_TTL = 30
+RECENT_PRODUCT_REPLIES = {}
+PRODUCT_REPLY_DEDUPE_TTL = 120
+_SENDER_LOCKS = {}
+_SENDER_LOCKS_GUARD = threading.Lock()
 app = Flask(__name__)
 
+def already_seen(mid):
+    if not mid: return False
+    if mid in SEEN_MESSAGE_IDS: return True
+    SEEN_MESSAGE_IDS.append(mid); return False
 
 @app.route("/", methods=["GET"])
-def home():
-    return "TawZoon Messenger Bot is running!", 200
-
+def home(): return "TawZoon Messenger Bot is running!", 200
 
 @app.route("/webhook", methods=["GET"])
 def verify_webhook():
-    """Meta checks the webhook URL once at setup."""
-    mode = request.args.get("hub.mode")
-    token = request.args.get("hub.verify_token")
-    challenge = request.args.get("hub.challenge")
-    if mode == "subscribe" and VERIFY_TOKEN and token == VERIFY_TOKEN:
-        print("Webhook verified by Meta.")
-        return challenge, 200
-    print("Webhook verification failed (wrong token).")
-    return "Verification token mismatch", 403
-
+    mode=request.args.get("hub.mode"); token=request.args.get("hub.verify_token"); challenge=request.args.get("hub.challenge")
+    if mode=="subscribe" and VERIFY_TOKEN and token==VERIFY_TOKEN: return challenge,200
+    return "Verification token mismatch",403
 
 def signature_is_valid(payload):
-    """Check Meta's X-Hub-Signature-256 if APP_SECRET is set."""
-    if not APP_SECRET:
-        return True
-    header = request.headers.get("X-Hub-Signature-256", "")
-    if not header.startswith("sha256="):
-        return False
-    expected = hmac.new(APP_SECRET.encode("utf-8"), payload,
-                        hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, header[7:])
-
+    if not APP_SECRET: return True
+    header=request.headers.get("X-Hub-Signature-256","")
+    if not header.startswith("sha256="): return False
+    expected=hmac.new(APP_SECRET.encode(),payload,hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected,header[7:])
 
 @app.route("/webhook", methods=["POST"])
 def receive_webhook():
-    payload = request.get_data()
-    if not signature_is_valid(payload):
-        print("Bad signature — ignored (not from Meta).")
-        return "Invalid signature", 403
-    data = request.get_json(silent=True) or {}
-    if data.get("object") != "page":
-        return "OK", 200
-    for entry in data.get("entry", []):
-        for event in entry.get("messaging", []):
-            handle_event(event)
-    return "OK", 200  # answer fast or Meta resends
-
+    payload=request.get_data()
+    if not signature_is_valid(payload): return "Invalid signature",403
+    data=request.get_json(silent=True) or {}
+    if data.get("object")!="page": return "OK",200
+    for entry in data.get("entry",[]):
+        for event in entry.get("messaging",[]): handle_event(event)
+    return "OK",200
 
 def extract_image_url(message):
-    """First image/screenshot attachment URL, or None."""
-    for attachment in message.get("attachments") or []:
-        if attachment.get("type") == "image":
-            url = (attachment.get("payload") or {}).get("url")
-            if url:
-                return url
+    for a in message.get("attachments") or []:
+        if a.get("type")=="image":
+            url=(a.get("payload") or {}).get("url")
+            if url: return url
     return None
+
+def fetch_image_bytes(url):
+    if not url: return None,None
+    try:
+        r=requests.get(url,timeout=15)
+        if r.status_code==200 and r.content:
+            return r.content, r.headers.get("Content-Type","image/jpeg").split(";")[0]
+    except requests.RequestException: pass
+    return None,None
+
+_IMAGE_FOLLOWUP = re.compile(
+    r"^\s*(ata|eta|eita|oita|oi\s*ta|এটা|এইটা|ওইটা|ওটা)?\s*"
+    r"(ase|ache|ace|available|আছে|আসে)?\s*"
+    r"(nibo|kinbo|kinte\s*chai|nite\s*chai|dam|price|link|নিবো|কিনবো|দাম|লিংক)?\s*[?.!]*\s*$",
+    re.IGNORECASE)
+
+
+def is_image_followup(text):
+    """Short follow-up referring to the picture just sent:
+    'ata ase', 'eta ache?', 'এটা আছে', 'eta nibo', 'dam koto'."""
+    t = (text or "").strip().lower()
+    if not t or len(t) > 40:
+        return False
+    if "dam koto" in t or "দাম কত" in t:
+        return True
+    m = _IMAGE_FOLLOWUP.match(t)
+    # Must contain a demonstrative or an availability word —
+    # a bare "nibo"/"link" alone is not a picture follow-up.
+    return bool(m and (m.group(1) or m.group(2)))
+
+
+def _is_duplicate_trigger(sender, kind, digest, ttl):
+    now = time.time()
+    for key in [k for k, exp in RECENT_TRIGGERS.items() if exp <= now]:
+        del RECENT_TRIGGERS[key]
+    key = (sender, kind, digest)
+    if RECENT_TRIGGERS.get(key, 0) > now:
+        return True
+    RECENT_TRIGGERS[key] = now + ttl
+    return False
+
+
+def _sender_lock(sender):
+    with _SENDER_LOCKS_GUARD:
+        return _SENDER_LOCKS.setdefault(sender, threading.Lock())
 
 
 def handle_event(event):
-    message = event.get("message")
-    if not message:
-        return
+    message=event.get("message")
+    if not message: return
     if message.get("is_echo"):
         if str(message.get("app_id"))=="1699271991830346": return
-        # Owner/Page replied manually -> pause bot in that chat
-        rid = event.get("recipient", {}).get("id")
-        if rid and rid != PAGE_ID:
-            HUMAN_PAUSED[rid]=_time.time()+60 if "bot off" not in (message.get("text") or "").lower() else _time.time()+60
-            if "bot on" in (message.get("text") or "").lower(): HUMAN_PAUSED.pop(rid,None); print("Owner took over chat — bot paused there.")
+        rid=event.get("recipient",{}).get("id")
+        if rid and rid!=PAGE_ID:
+            if "bot on" in (message.get("text") or "").lower(): HUMAN_PAUSED.pop(rid,None)
+            else: HUMAN_PAUSED[rid]=time.time()+60
         return
-    sender_id = event.get("sender", {}).get("id")
-    if not sender_id or sender_id == PAGE_ID:
-        return
-    mid = message.get("mid")
-    if mid and already_seen(mid):
-        return
+    sender=str(event.get("sender",{}).get("id") or "")
+    if not sender or sender==PAGE_ID: return
+    with _sender_lock(sender):
+        _handle_locked(sender,message)
 
-    if HUMAN_PAUSED.get(sender_id,0) > _time.time():
-        print("Owner/human chat — bot silent 5 min.")
-        return
-    text = (message.get("text") or "").strip()
-    image_url = extract_image_url(message)
-    if not text and not image_url:
-        # Sticker / voice note / etc. — ask them to write it.
-        send_message(sender_id,
-                     "আপনার মেসেজটি পেয়েছি। 😊 আপনি কি জানতে চাচ্ছেন "
-                     "একটু লিখে পাঠাবেন? তাহলে বুঝিয়ে দিতে পারব।")
-        return
-
-    send_typing(sender_id)
-    name = customer_name(sender_id)
-    reply = build_reply(text, image_url=image_url, customer_name=name)
-    _intent=detect_intent(text, has_image=bool(image_url))
-    if _intent in ("product_buy","screenshot") and "01337176925" not in reply:
-        reply=reply.rstrip()+" হোয়াটসঅ্যাপ: 01337176925"
-    if _intent in ("kaj_reseller","registration_help","download_help"):
-        reply=re.sub(r"https?://\S+","",reply)
-        reply=re.sub(r"\n*প্রথমে অ্যাপ.*","",reply,flags=re.S).strip()+"\n\n"+LINKS_BLOCK; LINKS_SENT.add(sender_id)
-    if _intent in ("unknown","screenshot"):
-        import re as _r2; reply=_r2.sub(r"\s*(এখানে|লিংক)?:?\s*$","।",_r2.sub(r"https?://\S+","",reply).strip())
-    if "tawzoon.ai.studio/download" in reply: LINKS_SENT.add(sender_id)
-    _low=text.lower()
-    if "pai nai" in _low or "পাই নাই" in text:
+def _handle_locked(sender,message):
+    if already_seen(message.get("mid")): return
+    if HUMAN_PAUSED.get(sender,0)>time.time(): return
+    text=(message.get("text") or "").strip()
+    image_url=extract_image_url(message)
+    is_image=bool(image_url); image_bytes=image_mime=None
+    if is_image:
+        image_bytes,image_mime=fetch_image_bytes(image_url)
+        RECENT_IMAGES[sender]={"bytes":image_bytes,"mime":image_mime,"url":image_url,"caption":text,"at":time.time()}
+        digest=hashlib.sha256(image_bytes or image_url.encode()).hexdigest()
+        if _is_duplicate_trigger(sender,"image",digest,IMAGE_DEDUPE_TTL): return
+    elif is_image_followup(text):
+        recent=RECENT_IMAGES.get(sender)
+        if recent and time.time()-recent["at"]<=RECENT_IMAGE_TTL:
+            is_image=True; image_bytes,image_mime=recent["bytes"],recent["mime"]
+            if not image_bytes:
+                image_bytes,image_mime=fetch_image_bytes(recent.get("url")); recent["bytes"],recent["mime"]=image_bytes,image_mime
+    if text and not is_image:
+        digest=hashlib.sha256(re.sub(r"\s+"," ",text.strip().lower()).encode()).hexdigest()
+        if _is_duplicate_trigger(sender,"text",digest,TEXT_DEDUPE_TTL): return
+    name=customer_name(sender)
+    if not text and not is_image:
+        send_message(sender,add_respect("আপনার মেসেজটি পেয়েছি। আপনি কি জানতে চাচ্ছেন একটু লিখে পাঠাবেন? তাহলে বুঝিয়ে দিতে পারব।",name)); return
+    send_typing(sender)
+    reply=build_reply(text,has_image=is_image,image_bytes=image_bytes,image_mime=image_mime)
+    intent=detect_intent(text,has_image=is_image)
+    if intent in ("kaj_reseller","moderator","salary","money","team","reference","products_work"):
+        if LINKS_BLOCK not in reply:
+            reply=re.sub(r"https?://\S+","",reply); reply=re.sub(r"\n*প্রথমে অ্যাপ.*","",reply,flags=re.S).strip()+"\n\n"+LINKS_BLOCK
+        LINKS_SENT.add(sender)
+    if "tawzoon.ai.studio/download" in reply: LINKS_SENT.add(sender)
+    low=text.lower()
+    if "অনুমোদন" in text or "ভেরিফাই" in text or "approve" in low:
+        reply="ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ। ধন্যবাদ স্যার, অ্যাকাউন্ট খোলার জন্য। আপনি একটু অপেক্ষা করুন, খুব শীঘ্রই আপনার অ্যাকাউন্টটি অনুমোদন করে দেওয়া হবে ইনশাআল্লাহ।\n\nআপাতত এই চ্যানেলে যোগ দিন, সব ধরনের আপডেট পেয়ে যাবেন:\nhttps://whatsapp.com/channel/0029Vb9dGzLFSAtAPMl13C2C"
+    elif "office" in low or "অফিস" in text:
+        reply="স্যার, আমাদের অফিস মোহাম্মদপুর, ঢাকা, বাংলাদেশ।"
+    elif "pai nai" in low or "পাই নাই" in text:
         reply="দুঃখিত, আবার পাঠিয়ে দিচ্ছি।\n\n"+LINKS_BLOCK
-    elif "product kinbo" in _low or "প্রোডাক্ট কিনব" in text:
-        reply="আপনি কোন প্রোডাক্টটা নিতে চান বলুন। স্যার, এই নাম্বারে কথা বলুন, আপনার প্রোডাক্টটা দ্রুত ডেলিভারি হয়ে যাবে: 01337176925"
-    elif "malik" in _low or "মালিক কে" in text:
-        reply="TawZoon অ্যাপের মালিক শাহ আলী।"
-    elif "customer" in _low or "কাস্টমার" in text or "তথ্য" in text:
+    elif "malik" in low or "মালিক কে" in text or "founder" in low:
+        reply="TawZoon অ্যাপের মালিক শা আলী।"
+    elif "customer" in low or "কাস্টমার" in text or "তথ্য" in text:
         reply="কাস্টমারের কাছ থেকে এই তথ্যগুলো নিন:\n\nনাম:\nমোবাইল নাম্বার:\nজেলা:\nথানা/উপজেলা:\nগ্রাম/এলাকা:\nবাসা/হোল্ডিং:\nপ্রোডাক্টের নাম:\nপরিমাণ:"
-    elif "order" in _low or "অর্ডার" in text:
-        reply="অ্যাপের ভিতরে যান, ড্যাশবোর্ডে রিসেলিং ভিডিও আছে, দেখে নিতে পারেন। প্রোডাক্টের উপরে ক্লিক করে অর্ডার করতে পারবেন, প্রসেসটা খুবই সহজ, দেখলেই বুঝতে পারবেন।"
-    elif "moderator" in _low or "মডারেটর" in text:
+    elif "order kivabe" in low or "অর্ডার কিভাবে" in text or "kivabe order" in low or "কিভাবে অর্ডার" in text or low.strip() in ("order","অর্ডার"):
+        reply=intent_reply("order_help")
+    elif "moderator" in low or "মডারেটর" in text:
         reply="আপাতত মডারেটর লাগতেছে না, তবে লাগলে অবশ্যই আপনাকে জানাবো। এখন রিসেলার হিসেবে কাজ করতে চাইলে এই ফর্মগুলো পূরণ করুন।\n\n"+LINKS_BLOCK
-    elif "assalamu" in _low or "salam" in _low or "আসসালামু" in text or "সালাম" in text:
+    elif "assalamu" in low or "salam" in low or "আসসালামু" in text or "সালাম" in text:
         reply="ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ। কেমন আছেন? TawZoon নিয়ে কি জানতে চান?"
-    reply = add_respect(reply, name)
-    send_message(sender_id, reply)
-    if detect_intent(text, has_image=bool(image_url)) == "human_handoff":
-        HUMAN_PAUSED[sender_id]=_time.time()+60
-        print("Human requested — bot paused for this chat.")
+    # Messenger difference: product buyer gets WhatsApp number
+    if (intent in ("product_buy","screenshot") or any(w in low for w in ("kinbo","kinte chai","nite chai","কিনব","কিনতে চাই"))) and WHATSAPP_NUMBER not in reply:
+        reply=reply.rstrip()+"\nস্যার, এই নাম্বারে কথা বলুন, আপনার প্রোডাক্টটা দ্রুত ডেলিভারি হয়ে যাবে: "+WHATSAPP_NUMBER
+    product_key=None
+    m=re.search(r"\?product=(SKU-[A-Z0-9-]+)",reply)
+    if m: product_key=m.group(1)
+    elif reply.strip() in (PRODUCT_FALLBACK.strip(),EXACT_NOT_FOUND_REPLY.strip(),INVALID_SKU_REPLY.strip()):
+        product_key="reply:"+hashlib.sha256(reply.strip().encode()).hexdigest()
+    if product_key:
+        now=time.time(); prev_key,prev_expiry=RECENT_PRODUCT_REPLIES.get(sender,(None,0))
+        if prev_key==product_key and prev_expiry>now: return
+        RECENT_PRODUCT_REPLIES[sender]=(product_key,now+PRODUCT_REPLY_DEDUPE_TTL)
+    if intent=="human_handoff": HUMAN_PAUSED[sender]=time.time()+60
+    if reply.startswith("ওয়ালাইকুমুস সালাম") or "whatsapp.com/channel" in reply:
+        send_message(sender,reply)
+    else:
+        send_message(sender,add_respect(reply,name))
 
-
-FEMALE_HINTS = ("fatema","ayesha","rahima","nasrin","sharmin","sumaiya","sadia","priya","rina","mina","akhi","achin","pakhi","mim","tania","farhana","shirin","ruma","nipa","sultana","begum","khatun","akter","islam raisa","hafsa","maliha","sanjida","nova","khushi","hadia","afrina","taskiya","mostofa srabon","alisa","rahman")
 def customer_name(sender_id):
     try:
-        r = requests.get(f"https://graph.facebook.com/v21.0/{sender_id}", params={"fields":"first_name,last_name","access_token":PAGE_ACCESS_TOKEN}, timeout=8)
+        r=requests.get(f"https://graph.facebook.com/v21.0/{sender_id}",params={"fields":"first_name,last_name","access_token":PAGE_ACCESS_TOKEN},timeout=8)
         if r.status_code==200:
             d=r.json(); return ((d.get("first_name") or "")+" "+(d.get("last_name") or "")).strip()
     except Exception: pass
     return ""
+
+FEMALE_HINTS = ("fatema", "ayesha", "rahima", "nasrin", "sharmin", "sumaiya",
+                "sadia", "priya", "rina", "mina", "akhi", "achin", "pakhi",
+                "mim", "tania", "farhana", "shirin", "ruma", "nipa", "sultana",
+                "begum", "khatun", "akter", "hafsa", "maliha", "sanjida",
+                "nova", "khushi", "hadia", "afrina", "taskiya", "alisa")
+
+
 def add_respect(reply, name):
-    reply=re.sub(r"শাহ আলী,?\s*","",reply); reply=re.sub(r"Ша Али!?\s*","",reply); reply=re.sub(r"আসসালাম[ুุ] আলাইকুম[!।,]?\s*","",reply)
-    reply=re.sub(r"ওয়ালাইকুম আসসালাম[!।,]?\s*","",reply)
-    reply=re.sub(r"^(হ্যালো\s*)?(স্যার|ম্যাম)[!।,]?\s*","",reply.strip())
-    reply=re.sub(r"([\u0980-\u09FF]+\s+){1,2}(স্যার|ম্যাম)","",reply)
-    reply=re.sub(r"\s+স্যার(?=[।!?,])","",reply)
+    # Never address customer by name; only Hello Sir/Ma'am prefix.
+    # Keep owner name শাহ আলী when answering who the owner is.
+    reply = reply.replace("শাহ আলী", "শা আলী")  # owner: Sha Ali, no H
+    owner = "শা আলী" in reply and "মালিক" in reply
+    if not owner:
+        reply = re.sub(r"শা আলী,?\s*", "", reply)
+    reply = re.sub(r"Ша Али!?\s*", "", reply)
+    reply = re.sub(r"আসসালাম[ু] আলাইকুম[!।,]?\s*", "", reply)
+    reply = re.sub(r"ওয়ালাইকুম আসসালাম[!।,]?\s*", "", reply)
+    reply = re.sub(r"^(হ্যালো\s*)?(স্যার|ম্যাম)[!।,]?\s*", "", reply.strip())
+    reply = re.sub(r"([\u0980-\u09FF]+\s+){1,2}(স্যার|ম্যাম)", "", reply) if not owner else reply
     title = "ম্যাম" if any(h in (name or "").lower() for h in FEMALE_HINTS) else "স্যার"
-    # short: keep first 2 sentences before link block
-    parts=reply.split("\n\nপ্রথমে অ্যাপটা")
-    body=parts[0].strip()
-    sents=re.split(r"(?<=[।!?])\s+",body)
-    body=" ".join(sents[:2]).strip()
-    reply=body+(("\n\nপ্রথমে অ্যাপটা"+parts[1]) if len(parts)>1 else "")
-    reply=re.sub(r",\s*([?!।])",r"\1",reply); reply=re.sub(r"\s+([?!।])",r"\1",reply)
-    reply=re.sub(r"^[\s,।!]+","",reply)
+    if WHATSAPP_NUMBER in reply:
+        # Messenger handoff/buyer: keep full text incl. number
+        return f"হ্যালো {title}, " + reply.strip()
+    if "?product=SKU-" in reply or "tawzoon.ai.studio/dashboard" in reply \
+            or "tawzoon.ai.studio/orders" in reply \
+            or "tawzoon.ai.studio/cart" in reply \
+            or "tawzoon.ai.studio/login" in reply:
+        # Exact product / one-click section reply: keep every
+        # detail and the single correct link, only add respect.
+        return f"হ্যালো {title}, " + reply.strip()
+    url_lines = [ln.strip() for ln in reply.splitlines()
+                 if ln.strip().startswith(("http://", "https://"))]
+    if url_lines and "প্রথমে অ্যাপটা" not in reply:
+        reply = "\n".join(ln for ln in reply.splitlines()
+                          if ln.strip() not in url_lines)
+    parts = reply.split("\n\nপ্রথমে অ্যাপটা")
+    body = parts[0].strip()
+    sents = re.split(r"(?<=[।!?])\s+", body)
+    body = " ".join(sents[:2]).strip()
+    reply = body + (("\n\nপ্রথমে অ্যাপটা" + parts[1]) if len(parts) > 1 else "")
+    if url_lines and "প্রথমে অ্যাপটা" not in reply:
+        reply = reply.rstrip() + "\n" + "\n".join(url_lines)
+    reply = re.sub(r",\s*([?!।])", r"\1", reply)
+    reply = re.sub(r"\s+([?!।])", r"\1", reply)
+    reply = re.sub(r"।+", "।", reply)
+    reply = re.sub(r"^[\s,।!]+", "", reply)
     return f"হ্যালো {title}, " + reply
 
-def build_reply(text, image_url=None, customer_name=""):
-    """Understand first, then reply. Always returns Bangla text."""
-    intent = detect_intent(text, has_image=bool(image_url))
 
-    # Screenshot or unknown: let the AI look at it / work it out.
-    if intent not in ("human_handoff",):
-        reply, provider = get_ai_reply(text, image_url=image_url, customer_name=customer_name)
-        if reply:
-            print(f"Answered by {provider} (intent={intent}).")
-            return reply
-        print(f"AI unavailable, FAQ fallback (intent={intent}).")
-        return intent_reply(intent) if intent!="unknown" else faq_reply(text, has_image=bool(image_url))
 
-    # Known intent: built-in human reply, links always right.
-    print(f"Answered by intent rules (intent={intent}).")
-    return intent_reply(intent)
+_PROTECTED_INTENTS = {
+    "human_handoff", "kaj_reseller", "registration_help",
+    "download_help", "moderator", "salary", "reference", "team",
+    "money", "marketing", "app_help", "emergency", "who_are_you",
+    "thanks", "smalltalk", "greeting", "dashboard_help",
+    "orders_tracking", "cart_checkout", "balance_income",
+    "courses_help", "campaign_video", "notifications_help",
+    "profile_account", "create_website", "home_shop", "order_help",
+    "product_page", "support_help", "withdraw", "login_help",
+    "referral_help", "favorites_help", "categories_help",
+    "all_products", "products_list", "products_work",
+    "income_history",
+}
+_PROTECTED_TEXT = (
+    "অনুমোদন", "ভেরিফাই", "approve", "office", "অফিস", "moderator",
+    "মডারেটর", "customer", "কাস্টমার", "তথ্য", "pai nai", "পাই নাই",
+    "malik", "মালিক কে", "founder", "assalamu", "salam", "সালাম",
+    "order kivabe", "অর্ডার কিভাবে", "order korte", "অর্ডার করতে",
+    "manush er sathe", "manusher sathe", "মানুষের সাথে", "মানুষ এর সাথে",
+)
+
+
+def find_product_reply(text, has_image=False, image_bytes=None, image_mime=None):
+    """Exact live product reply, invalid-code reply, fallback, or None.
+
+    Picture: site visual search first (exact match only), then
+    caption SKU/name, then vision-extracted name/SKU.
+    Name/SKU/plain digits/link: live public product endpoints.
+    None = not a product query; normal FAQ/AI flow continues.
+    """
+    low = (text or "").lower()
+    sku = extract_sku(text)
+    if has_image:
+        if sku:
+            status, product = search_live_product_result(text)
+            if status == "found" and product:
+                return format_product_reply(product)
+            if status == "not_found":
+                return INVALID_SKU_REPLY
+        status, product, keywords = visual_search_live(image_bytes, image_mime)
+        if status == "found" and product:
+            return format_product_reply(product)
+        # STRICT: detected keywords / vision-extracted names must
+        # never claim a similar product as the pictured one. If the
+        # site visual search did not verify an exact match, the
+        # honest answer is exact-not-found (caption SKU above is
+        # the only other exact route).
+        if status == "not_found":
+            return EXACT_NOT_FOUND_REPLY
+        return PRODUCT_FALLBACK
+    if sku:
+        status, product = search_live_product_result(text)
+        if status == "found" and product:
+            return format_product_reply(product)
+        if status == "not_found":
+            return INVALID_SKU_REPLY
+        return PRODUCT_FALLBACK
+    if any(word in low for word in _PROTECTED_TEXT):
+        return None
+    if detect_intent(text, has_image=has_image) in _PROTECTED_INTENTS:
+        return None
+    if not is_likely_product_query(text):
+        return None
+    status, product = search_live_product_result(text)
+    if status == "found" and product:
+        return format_product_reply(product)
+    cues = ("dam", "price", "kinbo", "kinte", "nite chai", "nibo",
+            "product", "দাম", "কিনব", "কিনতে", "নিতে চাই", "প্রোডাক্ট", "পণ্য")
+    if any(cue in low for cue in cues):
+        return PRODUCT_FALLBACK
+    return None
+
+
+_DETERMINISTIC_INTENTS = _PROTECTED_INTENTS | {
+    "human_handoff", "kaj_reseller", "registration_help",
+    "download_help", "moderator", "salary", "reference", "team",
+    "money", "marketing", "app_help", "emergency", "who_are_you",
+    "thanks", "greeting", "product_buy", "product_price",
+    "screenshot",
+}
+
+
+def build_reply(text, has_image=False, image_bytes=None, image_mime=None):
+    product_reply = find_product_reply(
+        text, has_image=has_image, image_bytes=image_bytes,
+        image_mime=image_mime)
+    if product_reply:
+        return product_reply
+    intent = detect_intent(text, has_image=has_image)
+    if intent in _DETERMINISTIC_INTENTS:
+        # Trained section/work replies: exact links, no extra links,
+        # no AI wording drift.
+        return intent_reply(intent)
+    reply, provider = get_ai_reply(text, image_bytes=image_bytes,
+                                   image_mime=image_mime)
+    if reply:
+        print(f"Answered by {provider} (intent={intent}).", flush=True)
+        return reply
+    print(f"AI unavailable, FAQ fallback (intent={intent}).")
+    return intent_reply(intent) if intent != "unknown" else faq_reply(text, has_image=has_image)
 
 
 def send_typing(recipient_id):
+    if not PAGE_ACCESS_TOKEN: return
+    try: requests.post(SEND_API_URL,params={"access_token":PAGE_ACCESS_TOKEN},json={"recipient":{"id":recipient_id},"sender_action":"typing_on"},timeout=10)
+    except requests.RequestException: pass
+
+def send_message(recipient_id,text):
     if not PAGE_ACCESS_TOKEN:
-        return
+        print("PAGE_ACCESS_TOKEN not set — cannot send reply."); return False
     try:
-        requests.post(
-            SEND_API_URL,
-            params={"access_token": PAGE_ACCESS_TOKEN},
-            json={"recipient": {"id": recipient_id},
-                  "sender_action": "typing_on"},
-            timeout=10,
-        )
-    except requests.RequestException:
-        pass  # typing indicator is cosmetic — never block the reply
+        response=requests.post(SEND_API_URL,params={"access_token":PAGE_ACCESS_TOKEN},json={"recipient":{"id":recipient_id},"message":{"text":text[:2000]}},timeout=15)
+    except requests.RequestException as e:
+        print(f"Could not reach Meta: {e}"); return False
+    if response.status_code==200: return True
+    print(f"Meta refused ({response.status_code}): {response.text[:300]}"); return False
 
-
-def send_message(recipient_id, text):
-    if not PAGE_ACCESS_TOKEN:
-        print("PAGE_ACCESS_TOKEN not set — cannot send reply.")
-        return False
-    try:
-        response = requests.post(
-            SEND_API_URL,
-            params={"access_token": PAGE_ACCESS_TOKEN},
-            json={"recipient": {"id": recipient_id},
-                  "message": {"text": text}},
-            timeout=15,
-        )
-    except requests.RequestException as error:
-        print(f"Could not reach Meta to send reply: {error}")
-        return False
-    if response.status_code == 200:
-        return True
-    print(f"Meta refused reply ({response.status_code}): {response.text}")
-    return False
-
-
-if __name__ == "__main__":
+if __name__=="__main__":
     if not VERIFY_TOKEN or not PAGE_ACCESS_TOKEN:
-        print("ERROR: VERIFY_TOKEN and PAGE_ACCESS_TOKEN must be set "
-              "(see .env.example / README.md). Sha Ali pastes them himself.")
-        sys.exit(1)
-    print("TawZoon Messenger Bot starting...")
-    print(f"   Page ID: {PAGE_ID}")
-    app.run(host="0.0.0.0", port=PORT)
+        print("ERROR: VERIFY_TOKEN and PAGE_ACCESS_TOKEN must be set."); sys.exit(1)
+    print(f"TawZoon Messenger Bot starting... Page ID: {PAGE_ID}")
+    app.run(host="0.0.0.0",port=PORT)

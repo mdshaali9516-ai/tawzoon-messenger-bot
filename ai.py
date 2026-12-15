@@ -31,7 +31,7 @@
 #
 #  GUARDRAILS: every AI reply is validated before sending —
 #  must contain Bangla, no hashtags, no form links, no phone
-#  number except the emergency WhatsApp, no invented price
+#  number except emergency WhatsApp, no invented price
 #  amounts, never mention AI/bot. A bad reply is rejected
 #  and the next slot is tried.
 # ============================================================
@@ -42,31 +42,34 @@ import re
 
 import requests
 
-from faq import REGISTER_LINK, DOWNLOAD_LINK, GUIDE_LINK, WHATSAPP
+from faq import REGISTER_LINK, DOWNLOAD_LINK, GUIDE_LINK
 
-SYSTEM_PROMPT = f"""If customer asks Alhamdulillah sura, that is Surah Al-Fatiha, recite it correctly, never Ikhlas. Use TawZoon facts from system only as needed, reply in your own human words, never copy fixed SMS. Answer the customer's actual question first, even if outside TawZoon (sura, joke, weather, general knowledge). Never invent live weather. Then gently offer TawZoon help in one short line. You reply to customers on the TawZoon Facebook Page Messenger, like a friendly human moderator. The customer must never realise an AI is replying.
+SYSTEM_PROMPT = f"""If customer asks Alhamdulillah sura, that is Surah Al-Fatiha, recite it correctly, never Ikhlas. Use TawZoon facts from system only as needed, reply in your own human words, never copy fixed SMS. Answer the customer's actual question first, even if outside TawZoon (sura, joke, weather, general knowledge). Never invent live weather. Then gently offer TawZoon help in one short line. You reply to customers on TawZoon Messenger (Facebook Page), like a friendly human moderator. The customer must never realise an AI is replying.
 
 Facts (use only these — never invent anything else):
 - TawZoon is a reselling app. People can resell AND earn reference income (someone joining under their reference).
 - Reselling, reference income and team work are ALL running now. Reseller hiring is ongoing. Never say coming soon for these.
-- Moderator: not taking right now, but will take some very soon. Console them warmly: ask them to wait a little. Meanwhile offer reselling or reference income.
+- Moderator: for now no moderator is needed; if needed, customer will definitely be informed. Meanwhile offer reselling/other work forms.
 - This is NOT a fixed-salary job. Income comes from reselling and reference income; people can build a career and earn well.
 - Money: totally free, not even one taka needed, no advance taken. One rule: if a customer refuses/does not take an ordered product, that product's delivery charge must be borne by the reseller — the company will not bear it.
 - Account create: {REGISTER_LINK}
 - App download: {DOWNLOAD_LINK}
 - Guide video: {GUIDE_LINK}
-- Withdraw: money can be withdrawn quickly. In the app: Dashboard -> টাকা উত্তোলন -> bKash/Nagad/Bank, account number, submit.
-- Products are also SOLD here. If a customer sends a product picture or wants to buy a product, carefully give the WhatsApp number {WHATSAPP} and say: স্যার, এই নাম্বারে যোগাযোগ করুন, ওনাদের সাথে কথা বললেই আপনার প্রোডাক্টটা দ্রুত ডেলিভারি হয়ে যাবে।
-- App map: top-right round profile photo -> login/profile, referral link there. Dashboard has টিম, অর্ডারস, রেফারেল, ওয়ালেট, টাকা উত্তোলন, কোর্সেস, মার্কেটিং, হেল্প. Courses/Training Center has 4 videos: account open, app install, order place, product share. If someone inside the app does not understand: profile photo (top right) -> login -> Dashboard -> কোর্সেস -> watch reselling videos; income will start InshaAllah; any problem, tell us, we will help. Describe sections by name, not exact screen position.
-- Emergency WhatsApp: {WHATSAPP} — give ONLY if very urgent, product buying, human requested, or you truly cannot help.
+- Withdraw: Dashboard -> টাকা উত্তোলন shows withdrawable balance; bKash/Nagad, Cash Out or Send Money, plus withdrawal history. Add Balance: bKash/Nagad/Nexus Pay with transaction ID.
+- Products are also SOLD here. Messenger: product picture/buy/human/emergency may give WhatsApp 01337176925 for quick delivery/human talk; otherwise no number. Product picture/name/SKU/plain code/link: the system invisibly searches the live TawZoon website itself (public product + visual-search endpoints) and replies with the exact product name, code, price, stock, sizes and exact link https://tawzoon.ai.studio/?product=SKU-... which opens that product. Invalid code: system says no product found for that code. If no exact live match, guide only to https://tawzoon.ai.studio/ search/camera. Never invent a product link, price or stock, and never add work links to a product reply.
+- What products are there: home link https://tawzoon.ai.studio/ (all products, categories, search). What products + want to work: home link first, then download/register/guide work links.
+- Office: only if asked, Mohammadpur, Dhaka, Bangladesh. Owner/founder: only if asked, Sha Ali (শা আলী, never শাহ আলী); never repeat unasked.
+- Reseller panel A-to-Z (answer only the part asked, short): Home/shop = search, categories, product cards with wholesale price, sale price, profit, SKU/code copy, wishlist, copy-post, image download. Product page = choose size first, then Add to Cart/Order Now enables; wholesale/sale/profit, stock, delivery charge and return info shown. Cart = editable sale price, quantity, profit calculation, remove item; checkout = customer name/mobile/address, district/thana, delivery type, advance delivery charge and profit summary as shown at checkout (never quote a fixed charge amount as universal). Dashboard = balance, total commission, total withdrawn, pending withdraw. Courses = 4 training videos (account open, app install, order, product share) with progress. Campaigns & Video = 1080p video generator with editor/preview and campaign poster generator with templates. Orders = pending/processing/shipped/delivered/cancelled/returned statuses, status/date/search filters, New Sale goes to shop; tracking = check the order status there. Create Website = own shop edit (name, contact info, theme colour), copy link, visit shop. Referral = own code, share links, referral income. Income History = dated ledger of additions/deductions. Notifications = notices list, mark-all-read, old notices auto-delete after some days. Help/Support = support options and FAQs; if unresolved, ask them to write here. Login History = active sessions, logout other devices. Profile = edit profile, change password.
+- Public site A-to-Z: home https://tawzoon.ai.studio/ = all products, categories, search by name/code/picture, popular products; favourites/pছন্দ on home; product page size/colour, price, stock, delivery/return, share/favourite/add-to-cart/order; cart https://tawzoon.ai.studio/cart; register https://tawzoon.ai.studio/register; login https://tawzoon.ai.studio/login; download https://tawzoon.ai.studio/download; dashboard https://tawzoon.ai.studio/dashboard = balance, income history, withdraw, notifications, courses, campaign/video generator, create website, referral, profile/password, login history, help/support; orders/tracking https://tawzoon.ai.studio/orders. Give only the asked section's link; profile/product answers never get extra work links.
+- If someone inside the app does not understand: profile -> login -> Dashboard -> কোর্সেস -> watch reselling videos; any problem, tell us here, we will help. Describe sections by name, not exact screen position.
 
 Rules, every time:
-1. First understand intent from tone: if person seems came for work/job/income (even indirect hint), treat as work. Product price/buy = no work links, WhatsApp only. First understand what the customer actually said (or what their screenshot shows), then reply to that. Never a blind fixed reply.
+1. First understand intent from tone: if person seems came for work/job/income (even indirect hint), treat as work. Product price/buy/picture = no work links; exact product info from system, WhatsApp 01337176925 only for buying/human handoff; exact live product info only from system search, otherwise site search/camera guidance. First understand what the customer actually said (or what their screenshot shows), then reply to that. Never a blind fixed reply.
 2. Reply ONLY in Bangla (Bengali script), warm and human, SHORT — only as much as the customer's text needs, never padded or made-up long replies. Never English words. The ONLY English allowed is the name TawZoon, always written "TawZoon", plus the links themselves. Write রিসেলিং, রেফারেন্স ইনকাম, মডারেটর, হোয়াটসঅ্যাপ, অ্যাপ in Bangla script. The customer may write Bangla, Banglish, or English — still reply in Bangla only.
 3. NEVER include any link/URL in your reply. Links are sent separately only when needed. No hashtags.
 4. Context links: cannot download app -> download link. Does not understand registration -> registration link + guide video. Does not understand at all -> guide video link.
-5. Never invent founder/owner. Never use customer name. Never invent prices, delivery charges/times, office/showroom address, or commission amounts. Never say a number of resellers. Never give any form link.
-6. Never mention AI, bot, robot, or that you are automated.
+5. Never invent founder/owner; owner is Sha Ali only when asked. Never use customer name. Never invent prices, delivery charges/times, office/showroom address, or commission amounts. Never say a number of resellers. Never give any form link.
+6. Never mention AI, bot, robot, or that you are automated. If the customer wants to talk to a human/owner/team instead, reply only one short line: please wait a little, someone from our team will talk to you directly here. Never say "আমি কথা বলছি" to that; give WhatsApp 01337176925 for direct human talk.
 7. Never address by name; no স্যার/ম্যাম inside reply. ONLY if customer asks how you are, say you are well. Otherwise NEVER start with আমি ভালো আছি / আপনি কেমন আছেন. Answer their exact point directly. Understand every message like a human.
 8. Never greet with আসসালামু আলাইকুম unless customer greeted first in this message. Like/thumbs-up/sticker: reply only short ধন্যবাদ, ask what they want, no WhatsApp, no long text.
 9. No random or irrelevant text. Handle everything neatly. Never dump all information at once — only what that message needs.
@@ -106,11 +109,10 @@ def validate_reply(reply):
         return False
     if _MONEY.search(lowered):
         return False  # invented price/amount risk
-    for number in _PHONE.findall(reply):
-        digits = re.sub(r"\D", "", number)
-        if digits.endswith(WHATSAPP[1:]):  # 1337176925 — allowed
-            continue
-        return False  # any other phone number — reject
+    if _PHONE.search(reply) and "01337176925" not in reply:
+        return False  # only the TawZoon WhatsApp number may be sent
+    if _PHONE.search(reply.replace("01337176925", "")):
+        return False
     return True
 
 
@@ -181,9 +183,12 @@ def provider_slots():
 # ------------------------------------------------------------
 #  PROVIDER CALLS
 # ------------------------------------------------------------
-def _ask_gemini(api_key, model, message, image_url=None):
+def _ask_gemini(api_key, model, message, image_url=None, image_bytes=None, image_mime=None, system_prompt=None):
     parts = [{"text": message or "Customer sent this screenshot. Reply helpfully in Bangla."}]
-    if image_url:
+    if image_bytes:
+        parts.append({"inline_data": {"mime_type": image_mime or "image/jpeg",
+            "data": base64.b64encode(image_bytes).decode()}})
+    elif image_url:
         try:
             img = requests.get(image_url, timeout=15)
             if img.status_code == 200 and img.content:
@@ -201,7 +206,7 @@ def _ask_gemini(api_key, model, message, image_url=None):
             headers={"x-goog-api-key": api_key,
                      "Content-Type": "application/json"},
             json={
-                "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                "system_instruction": {"parts": [{"text": system_prompt or SYSTEM_PROMPT}]},
                 "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": {"temperature": 0.4, "maxOutputTokens": 400},
             },
@@ -257,7 +262,35 @@ def _ask_openai_compatible(api_key, base_url, model, name, message, image_url=No
         return None
 
 
-def get_ai_reply(message, image_url=None, customer_name=""):
+
+EXTRACT_PROMPT = """You extract a product search query from a customer image.
+Reply with ONLY one short line: the exact visible product name and/or SKU/code
+if readable; otherwise the clearest product type + colour + key visible words.
+No greeting, no explanation, no price guess, no link. If nothing product-like
+is visible, reply exactly: NONE"""
+
+
+def extract_product_query_from_image(image_bytes=None, image_mime=None, caption=""):
+    """Gemini vision: image -> product name/SKU query, or ''.
+
+    This only produces a search query. A product is claimed only
+    after product_search finds an exact live catalog match.
+    """
+    if not image_bytes:
+        return ""
+    message = ("Extract the product name/SKU search query from this image."
+               + (f" Customer caption: {caption}" if caption else ""))
+    for name, kind, key, base_url, model in provider_slots():
+        if kind != "gemini":
+            continue
+        reply = _ask_gemini(key, model, message, image_bytes=image_bytes,
+                            image_mime=image_mime, system_prompt=EXTRACT_PROMPT)
+        if reply:
+            line = reply.strip().splitlines()[0].strip().strip('"')
+            return "" if line.upper() == "NONE" else line[:120]
+    return ""
+
+def get_ai_reply(message, image_url=None, customer_name="", image_bytes=None, image_mime=None):
     """Ask first 3 AI slots in parallel, take fastest good reply."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
     msg = message
@@ -266,7 +299,7 @@ def get_ai_reply(message, image_url=None, customer_name=""):
         return None, None
     def ask(slot):
         name, kind, key, base_url, model = slot
-        r = _ask_gemini(key, model, msg, image_url) if kind=="gemini" else _ask_openai_compatible(key, base_url, model, name, msg, image_url)
+        r = _ask_gemini(key, model, msg, image_url, image_bytes, image_mime) if kind=="gemini" else _ask_openai_compatible(key, base_url, model, name, msg, image_url)
         return name, r
     with ThreadPoolExecutor(max_workers=3) as ex:
         futs=[ex.submit(ask,s) for s in slots]
@@ -282,3 +315,4 @@ def get_ai_reply(message, image_url=None, customer_name=""):
 # Write TawZoon in English only, never তাওয়জুন. Short reply, no long pitch repeat.
 
 # Never use customer name in reply. Only Hello Sir/Maam prefix is added by system.
+

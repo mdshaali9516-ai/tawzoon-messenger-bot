@@ -374,45 +374,124 @@ def parse_screenshot_extraction(reply):
     }
 
 
+def _ocr_image_variants(image_bytes, image_mime):
+    """Full image + enlarged text-band crops (SKU/title usually
+    sit below the photo in a screenshot; WA compression makes
+    the full-frame text too small for OCR — grid live miss)."""
+    variants = [(image_bytes, image_mime)]
+    try:
+        import io
+        from PIL import Image
+        im = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        w, h = im.size
+        if h > w:
+            for frac in (0.5, 0.72):
+                crop = im.crop((0, int(h * frac), w, h))
+                crop = crop.resize((crop.size[0] * 2, crop.size[1] * 2))
+                buf = io.BytesIO(); crop.save(buf, "JPEG", quality=92)
+                variants.append((buf.getvalue(), "image/jpeg"))
+    except Exception:
+        pass
+    return variants
+
+
+def _merge_ocr(infos):
+    """Best merged extraction: SKU wins, then candidates/name."""
+    infos = [i for i in infos if i]
+    if not infos:
+        return {}
+    for info in infos:
+        if info.get("sku"):
+            return info
+    cand_skus = {c["sku"] for i in infos for c in i.get("candidates") or []
+                 if c.get("sku")}
+    if len(cand_skus) == 1:
+        merged = dict(infos[0]); merged["sku"] = cand_skus.pop()
+        merged["ambiguous"] = False
+        return merged
+    for info in infos:
+        if info.get("name") or info.get("candidates"):
+            return info
+    return infos[0]
+
+
 def extract_screenshot_product_info(image_bytes=None, image_mime=None,
                                     caption="", image_url=None):
-    """Vision OCR of a screenshot/photo -> parse_screenshot_extraction.
+    """Vision OCR -> parse_screenshot_extraction.
 
-    Gemini slots first (inline image); OpenAI-compatible slots are
-    tried with the image URL when Gemini is unavailable. Returns {}
-    when no vision provider answers — the caller then falls back to
-    site visual search. This only extracts visible text; a product
-    is claimed only after an exact live catalog match.
+    Round 3: Gemini slots race in parallel on the full image
+    (sequential 25s x keys could stall/quota-fail live); if no
+    SKU/name/candidates come back, enlarged text-band crops are
+    retried on an alternate model. Returns {} only when every
+    vision attempt fails — caller then uses visual/category
+    search. Visible text only; claim needs exact catalog match.
     """
     if not image_bytes and not image_url:
         return {}
     message = ("Read this customer image/screenshot and return the JSON."
                + (f" Customer caption: {caption}" if caption else ""))
     slots = provider_slots()
+    gemini = [s for s in slots if s[1] == "gemini"]
+    variants = _ocr_image_variants(image_bytes, image_mime) \
+        if image_bytes else [(None, None)]
+
+    def run_round(img_bytes, img_mime, model_override=None, limit=4):
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        use = gemini[:limit]
+        if not use:
+            return []
+        def ask(slot):
+            name, _k, key, _u, model = slot
+            reply = _ask_gemini(key, model_override or model, message,
+                                image_url=image_url if not img_bytes else None,
+                                image_bytes=img_bytes, image_mime=img_mime,
+                                system_prompt=EXTRACT_PROMPT,
+                                temperature=0, timeout=18,
+                                max_tokens=1200, json_mode=True)
+            info = parse_screenshot_extraction(reply)
+            if not info:
+                print(f"Screenshot OCR {name}: no usable JSON "
+                      f"({str(reply)[:100]!r})", flush=True)
+            return info
+        infos = []
+        with ThreadPoolExecutor(max_workers=len(use)) as ex:
+            futs = [ex.submit(ask, s) for s in use]
+            for fut in as_completed(futs):
+                try:
+                    infos.append(fut.result())
+                except Exception:
+                    pass
+        return infos
+
+    info = _merge_ocr(run_round(variants[0][0], variants[0][1]))
+    if info.get("sku") or info.get("name"):
+        return info
+    # Retry: text-band crops + alternate model, remaining keys first.
+    alt_models = ["gemini-2.0-flash", "gemini-flash-latest"]
+    saved = gemini[:]
+    gemini[:] = gemini[2:] + gemini[:2]
+    for idx, (vb, vm) in enumerate(variants[1:]):
+        retry = _merge_ocr(run_round(vb, vm,
+                                     model_override=alt_models[idx % 2],
+                                     limit=3))
+        merged = _merge_ocr([info, retry])
+        if merged.get("sku") or merged.get("name") \
+                or merged.get("candidates"):
+            return merged
+        info = merged or info
+    gemini[:] = saved
+    if info:
+        return info
     for name, kind, key, base_url, model in slots:
-        if kind != "gemini":
+        if kind == "gemini":
             continue
-        reply = _ask_gemini(key, model, message, image_url=image_url,
-                            image_bytes=image_bytes, image_mime=image_mime,
-                            system_prompt=EXTRACT_PROMPT,
-                            temperature=0, timeout=25,
-                            max_tokens=1200, json_mode=True)
+        reply = _ask_openai_compatible(
+            key, base_url, model, name, message, image_url=image_url,
+            system_prompt=EXTRACT_PROMPT, temperature=0,
+            image_bytes=image_bytes, image_mime=image_mime)
         info = parse_screenshot_extraction(reply)
         if info:
             return info
-        print(f"Screenshot OCR {name}: no usable JSON "
-              f"({str(reply)[:120]!r})", flush=True)
-    if image_url or image_bytes:
-        for name, kind, key, base_url, model in slots:
-            if kind == "gemini":
-                continue
-            reply = _ask_openai_compatible(
-                key, base_url, model, name, message, image_url=image_url,
-                system_prompt=EXTRACT_PROMPT, temperature=0,
-                image_bytes=image_bytes, image_mime=image_mime)
-            info = parse_screenshot_extraction(reply)
-            if info:
-                return info
     return {}
 
 

@@ -29,6 +29,7 @@ HUMAN_PAUSED = {}
 LINKS_SENT = set()
 RECENT_IMAGES = {}
 RECENT_IMAGE_TTL = 600
+FOLLOWUP_WAIT_SECONDS = 40  # caption text may precede image >8s live
 RECENT_TRIGGERS = {}
 IMAGE_DEDUPE_TTL = 120
 TEXT_DEDUPE_TTL = 30
@@ -71,9 +72,9 @@ def receive_webhook():
 
 def extract_image_url(message):
     for a in message.get("attachments") or []:
-        if a.get("type")=="image":
-            url=(a.get("payload") or {}).get("url")
-            if url: return url
+        url=(a.get("payload") or {}).get("url")
+        if url and a.get("type") in ("image","file","sticker",None):
+            return url
     return None
 
 def fetch_image_bytes(url):
@@ -86,8 +87,8 @@ def fetch_image_bytes(url):
     return None,None
 
 _IMAGE_FOLLOWUP = re.compile(
-    r"^\s*(ata|eta|eita|oita|oi\s*ta|এটা|এইটা|ওইটা|ওটা)?\s*"
-    r"(ase|ache|ace|available|আছে|আসে)?\s*"
+    r"^\s*(ata|eta|eita|oita|oi\s*ta|product\s*ta|এটা|এইটা|ওইটা|ওটা|প্রোডাক্টটা)?\s*"
+    r"(ki\s*)?(ase|ache|ace|available|আছে|আসে)?\s*(ki)?\s*"
     r"(nibo|kinbo|kinte\s*chai|nite\s*chai|dam|price|link|নিবো|কিনবো|দাম|লিংক)?\s*[?.!]*\s*$",
     re.IGNORECASE)
 
@@ -103,7 +104,7 @@ def is_image_followup(text):
     m = _IMAGE_FOLLOWUP.match(t)
     # Must contain a demonstrative or an availability word —
     # a bare "nibo"/"link" alone is not a picture follow-up.
-    return bool(m and (m.group(1) or m.group(2)))
+    return bool(m and (m.group(1) or m.group(3)))
 
 
 def _is_duplicate_trigger(sender, kind, digest, ttl):
@@ -145,10 +146,26 @@ def handle_event(event):
             "caption":(message.get("text") or "").strip(),
             "at":time.time(),"answered_at":0,"pending":True}
     elif is_image_followup((message.get("text") or "").strip()):
-        for _ in range(16):
+        # Wait (before the sender lock, so the image event can
+        # register/answer meanwhile) up to FOLLOWUP_WAIT_SECONDS
+        # for a pending/new image or its answer. Live caption
+        # text arrived >8s before the image and got a generic
+        # pitch + second reply; never do that again.
+        _start=time.time()
+        _prev=RECENT_IMAGES.get(sender) or {}
+        _wait=FOLLOWUP_WAIT_SECONDS
+        if _prev.get('answered_at') and _start-_prev['answered_at']<=180:
+            _wait=min(_wait,20)  # duplicate caption vs next image
+        while time.time()-_start < _wait:
             _r=RECENT_IMAGES.get(sender)
-            if _r and time.time()-_r.get("at",0)<=RECENT_IMAGE_TTL: break
-            time.sleep(0.5)
+            if _r and _r.get("at",0)>=_start-2:
+                break  # new/pending image registered
+            if _r and _r.get("answered_at",0)>=_start:
+                break  # image answered while we waited
+            if _r and not _r.get("answered_at") \
+                    and time.time()-_r.get("at",0)<=RECENT_IMAGE_TTL:
+                break  # unanswered picture already here
+            time.sleep(0.25)
     with _sender_lock(sender):
         _handle_locked(sender,message)
 
@@ -187,6 +204,9 @@ def _handle_locked(sender,message):
     if not text and not is_image:
         send_message(sender,add_respect("আপনার মেসেজটি পেয়েছি। আপনি কি জানতে চাচ্ছেন একটু লিখে পাঠাবেন? তাহলে বুঝিয়ে দিতে পারব।",name)); return
     send_typing(sender)
+    if is_image_followup(text) and not is_image:
+        reply="ছবিটা এখনো পাই নাই স্যার। প্রোডাক্টের ছবিটা আবার পাঠাবেন? ছবি পেলেই নাম, কোড আর দাম জানিয়ে দিচ্ছি।"
+        send_message(sender,add_respect(reply,name)); return
     reply=build_reply(text,has_image=is_image,image_bytes=image_bytes,image_mime=image_mime,image_url=image_url or recent_image_url)
     intent=detect_intent(text,has_image=is_image)
     if intent in ("kaj_reseller","moderator","salary","money","team","reference","products_work"):
@@ -387,6 +407,20 @@ def find_product_reply(text, has_image=False, image_bytes=None,
                 or info.get("candidates")):
             return None  # screenshot understood: not a product sale
         if info.get("ambiguous"):
+            cand_skus = {c["sku"] for c in info.get("candidates") or []
+                          if c.get("sku")}
+            if len(cand_skus) == 1:
+                # Grid of colour variants of ONE product: the
+                # visible SKU is the answer, never ask/not-found.
+                reply = _strict_sku_reply(cand_skus.pop())
+                if reply:
+                    return reply
+            # Several products: try exact visual/category match
+            # first; ask which only if that also fails.
+            status, product, keywords = visual_search_live(
+                image_bytes, image_mime)
+            if status == "found" and product:
+                return format_product_reply(product)
             return _ambiguous_screenshot_reply(info.get("candidates") or [])
         if info.get("sku"):
             reply = _strict_sku_reply(info["sku"])

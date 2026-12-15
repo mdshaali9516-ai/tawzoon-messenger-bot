@@ -438,6 +438,13 @@ def _content_bands(im):
             start = None
     if start is not None and 200 - start > 15:
         bands.append((start / 200.0, 1.0))
+    # Largest photo band first: a thin header/UI strip band used
+    # to win crops[0] (brown Ferrari live miss, round 2/3) and
+    # poison the visual variants with a header-only image.
+    bands.sort(key=lambda b: b[1] - b[0], reverse=True)
+    if bands:
+        biggest = bands[0][1] - bands[0][0]
+        bands = [b for b in bands if b[1] - b[0] >= max(0.16, biggest * 0.35)]
     return bands
 
 
@@ -449,6 +456,17 @@ def _screenshot_crops(im):
         for ds, de in ((0, 0), (-.02, .02), (.02, -.02), (-.04, 0), (0, .04)):
             crops.append(im.crop((0, int(h * max(s + ds, 0)), w,
                                   int(h * min(e + de, 1)))))
+    # Grid screenshots (4 colour variants, visible SKU below):
+    # each quadrant is one catalog photo, so quadrant crops let
+    # pixel verification claim the product even when OCR and
+    # the visual API both return nothing (grid live miss).
+    if crops:
+        band = crops[0]; bw, bh = band.size
+        for fx in (0, .5):
+            for fy in (0, .5):
+                crops.append(band.crop((int(bw * fx), int(bh * fy),
+                                        int(bw * (fx + .5)),
+                                        int(bh * (fy + .5)))))
     if h > w * 1.15:
         for box in ((0, int(h * .18), w, int(h * .82)),
                     (0, int(h * .32), w, int(h * .97))):
@@ -544,17 +562,17 @@ def _catalog_candidates(keywords, visual_skus):
     _cat = ("hoodie", "shirt", "pant", "jacket", "panjabi", "saree",
             "shoes", "sneakers", "watch", "bag", "tshirt", "trouser")
     terms.sort(key=lambda w: _cat.index(w) if w in _cat else 99)
-    for term in terms[:2]:
+    for term in terms[:3]:
         for p in fetch_catalog(term):
             if p.get("sku"):
                 by_sku.setdefault(p["sku"].upper(), p)
-    return list(by_sku.values())[:90]
+    return list(by_sku.values())[:130]
 
 
 def _verify_by_catalog_images(im, candidates, priority_skus=()):
     """Best per-SKU pixel match of screenshot crops vs catalog
     images. Returns [(mse, corr, product), ...] sorted best first."""
-    crop_feats = [_feature(c) for c in _screenshot_crops(im)[:8]]
+    crop_feats = [_feature(c) for c in _screenshot_crops(im)[:13]]
     jobs = []
     for p in candidates:
         # All images for visual-matched SKUs (the exact colour
@@ -622,19 +640,7 @@ def visual_search_live(image_bytes, image_mime="image/jpeg"):
             if sku not in visual_best or score > visual_best[sku][0]:
                 visual_best[sku] = (score, exact, top)
 
-    def verified_claim():
-        if im is None or not (keywords or visual_best):
-            return None
-        key = (frozenset(visual_best), tuple(keywords[:2]))
-        if key in _verified_for:
-            return None
-        _verified_for.add(key)
-        try:
-            candidates = _catalog_candidates(keywords, list(visual_best))
-            ranked_img = _verify_by_catalog_images(im, candidates, set(visual_best))
-        except Exception as exc:
-            print(f"Catalog image verify failed: {exc}", flush=True)
-            return None
+    def _claim_from_ranked(ranked_img, require_signal=True):
         if not ranked_img:
             return None
         mse, corr, top = ranked_img[0]
@@ -644,13 +650,10 @@ def visual_search_live(image_bytes, image_mime="image/jpeg"):
         vscore, vexact, _vp = visual_best.get(top["sku"].upper(),
                                               (0, False, None))
         print(f"Image verify best {top['sku']} mse={mse:.4f} "
-              f"corr={corr:.3f} second="
-              f"{second[2]['sku'] if second else '-'} "
-              f"{second[0]:.4f}/{second[1]:.3f}" if second else
-              f"Image verify best {top['sku']} mse={mse:.4f} corr={corr:.3f}",
-              flush=True)
+              f"corr={corr:.3f}", flush=True)
         if mse <= 0.012 and corr >= 0.88 and margin \
-                and (vexact or vscore >= 60 or keywords):
+                and (not require_signal or vexact or vscore >= 60
+                     or keywords):
             status, detail = fetch_product_detail(top["sku"])
             if status == "found" and detail and detail.get("sku") \
                     and detail["sku"].upper() == top["sku"].upper():
@@ -659,14 +662,70 @@ def visual_search_live(image_bytes, image_mime="image/jpeg"):
                 return detail
         return None
 
+    def verified_claim():
+        if im is None or not (keywords or visual_best):
+            return None
+        key = (frozenset(visual_best), tuple(keywords[:2]))
+        if key in _verified_for:
+            return None
+        _verified_for.add(key)
+        try:
+            candidates = _catalog_candidates(keywords, list(visual_best))
+            ranked_img = _verify_by_catalog_images(
+                im, candidates, set(visual_best))
+        except Exception as exc:
+            print(f"Catalog image verify failed: {exc}", flush=True)
+            return None
+        return _claim_from_ranked(ranked_img)
+
+    def category_scan_claim():
+        # Deterministic fallback when the visual API returns no
+        # keywords/matches at all (live brown/grid): scan common
+        # catalog categories and pixel-verify. Strict thresholds
+        # keep absent products unclaimed; image features and the
+        # catalog cache stay warm in-process for the next image.
+        if im is None:
+            return None
+        kw_terms = []
+        for kw in keywords:
+            for word in re.findall(r"[a-z]{4,}", str(kw).lower()):
+                if word not in kw_terms:
+                    kw_terms.append(word)
+        scan = kw_terms + [t for t in ("hoodie", "jacket", "shirt",
+                                       "pant", "panjabi", "shoes",
+                                       "saree", "watch", "bag")
+                           if t not in kw_terms]
+        for term in scan[:6]:
+            try:
+                candidates = _catalog_candidates([term], [])
+                if not candidates:
+                    continue
+                ranked_img = _verify_by_catalog_images(im, candidates, set())
+            except Exception as exc:
+                print(f"Category scan {term} failed: {exc}", flush=True)
+                continue
+            detail = _claim_from_ranked(ranked_img, require_signal=False)
+            if detail:
+                print(f"Category scan claimed via {term}", flush=True)
+                return detail
+        return None
+
+    empty_ok = 0
     for variant in variants:
         absorb(_visual_once(variant[0], variant[1]))
         detail = verified_claim()
         if detail:
             return "found", detail, keywords
+        if results[-1][0] == "ok" and not keywords and not visual_best:
+            empty_ok += 1
+            if empty_ok >= 2:
+                break  # API has nothing; category scan decides
         if results[-1][0] == "ok" and (keywords or visual_best) \
                 and variant is not variants[0]:
             break
+    detail = category_scan_claim()
+    if detail:
+        return "found", detail, keywords
     any_ok = any(st == "ok" for st, _m, _k in results)
     strong = {s: v for s, v in visual_best.items() if v[1] or v[0] >= 85}
     if strong:

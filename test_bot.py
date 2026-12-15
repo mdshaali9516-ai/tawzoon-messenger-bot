@@ -36,6 +36,7 @@ for q,needle in [("dashboard link den","/dashboard"),("order tracking","/orders"
     r=send(payload(q,"6"+str(n[0]))); check("section "+q,r and needle in r[0][1],r)
 prod={"name":"Premium Stylish North Face Hoodie","sku":"SKU-32633","price":800,"stock_status":"in_stock","sizes":["M","L","XL"],"url":"https://tawzoon.ai.studio/?product=SKU-32633"}
 bot.search_live_product_result=lambda text:("found",prod) if "32633" in text or "Hoodie" in text else ("not_found",None)
+bot.fetch_catalog=lambda name:[prod]
 for q in ["SKU-32633 product ta ache?","32633 code er product ta den","Premium Stylish North Face Hoodie dam koto","https://tawzoon.ai.studio/?product=SKU-32633"]:
     bot.RECENT_PRODUCT_REPLIES.clear(); bot.RECENT_TRIGGERS.clear()
     r=send(payload(q,"777")); check("exact "+q[:20],r and "800 টাকা" in r[0][1] and "941" not in r[0][1] and "?product=SKU-32633" in r[0][1],r)
@@ -65,10 +66,12 @@ bot.extract_screenshot_product_info=lambda **k:{"kind":"product","sku":"","name"
 fresh(); r=send(payload(None,"4002",image=True))
 check("screenshot visible name exact",r and "SKU-32633" in r[0][1] and "800 টাকা" in r[0][1] and not visual_calls,r)
 # visible title but catalog returns a DIFFERENT (similar) product: never claim
+bot.fetch_catalog=lambda name:[{"name":"Premium Stylish Hoodie Jacket","sku":"SKU-11111","price":900,"stock_status":"in_stock","sizes":[],"url":"https://tawzoon.ai.studio/?product=SKU-11111"}]
 bot.search_live_product_result=lambda text:("found",{"name":"Premium Stylish Hoodie Jacket","sku":"SKU-11111","price":900,"stock_status":"in_stock","sizes":[],"url":"https://tawzoon.ai.studio/?product=SKU-11111"})
 fresh(); r=send(payload(None,"4003",image=True))
 check("screenshot similar name not claimed",r and "SKU-11111" not in r[0][1] and "900" not in r[0][1] and visual_calls,r)
 bot.search_live_product_result=lambda text:("found",prod) if "32633" in text or "Hoodie" in text else ("not_found",None)
+bot.fetch_catalog=lambda name:[prod]
 # visible SKU not in TawZoon + no title: visual exact still tried, then honest not-found
 bot.extract_screenshot_product_info=lambda **k:{"kind":"product","sku":"999999","name":"","ambiguous":False,"candidates":[]}
 fresh(); r=send(payload(None,"4004",image=True))
@@ -92,7 +95,7 @@ bot.get_ai_reply=lambda *a,**k:(None,None)
 info=ai.parse_screenshot_extraction('```json\n{"kind":"product","sku":"01337176925","name":"Hoodie","ambiguous":false,"candidates":[]}\n```')
 check("parser phone not sku",info.get("sku")=="" and info.get("name")=="Hoodie",info)
 info=ai.parse_screenshot_extraction('{"kind":"product","sku":"SKU-32633","name":"Premium Stylish North Face Hoodie","ambiguous":true,"candidates":[{"sku":"32633","name":"A"},{"sku":"19772","name":"B"}]}')
-check("parser ambiguous clears main",info.get("ambiguous") is True and info.get("sku")=="" and len(info.get("candidates"))==2,info)
+check("parser visible SKU beats ambiguous",info.get("ambiguous") is False and info.get("sku")=="32633",info)
 check("parser garbage empty",ai.parse_screenshot_extraction("sorry no") == {},"")
 r=send(payload("manush er sathe kotha bolbo","2000"))
 check("handoff with number",r and "01337176925" in r[0][1] and "অপেক্ষা" in r[0][1],r)
@@ -100,5 +103,28 @@ r=send(payload("hello","2000")); check("handoff pause",r==[],r)
 r=send(payload("hello","2001")); check("other chat continues",bool(r),r)
 bot.RECENT_TRIGGERS.clear()
 r=send(payload("product kinbo","3000")); check("buyer number",r and "01337176925" in r[0][1],r)
+# --- 15 Dec live failures: double reply / silenced new screenshot ---
+bot.extract_screenshot_product_info=lambda **k:{"kind":"product","sku":"32633","name":"Premium Stylish North Face Hoodie","ambiguous":False,"candidates":[]}
+bot.visual_search_live=lambda b,m:("found",prod,[])
+fresh(); r1=send(payload(None,"5001",image=True)); r2=send(payload("ata ase","5001"))
+check("picture+ata ase one reply only",len(r1)==1 and r2==[],(r1,r2))
+r3=send(payload(None,"5001",image=True))
+check("new screenshot same SKU answered again",len(r3)==1 and "SKU-32633" in r3[0][1],r3)
+bot.visual_search_live=lambda b,m:("not_found",None,["hoodie"])
+bot.extract_screenshot_product_info=lambda **k:{}
+fresh(); r1=send(payload(None,"5002",image=True)); r2=send(payload("ata ase","5002"))
+check("fallback then ata ase no double",len(r1)==1 and r2==[],(r1,r2))
+# duplicate title: name alone must not claim one of several SKUs
+bot.fetch_catalog=lambda name:[prod,dict(prod,sku="SKU-11111",url="https://tawzoon.ai.studio/?product=SKU-11111")]
+check("duplicate title not claimed by name",bot._strict_name_reply("Premium Stylish North Face Hoodie") is None,"")
+bot.fetch_catalog=lambda name:[prod]
+# crop variants for tall screenshots
+import io as _io
+from PIL import Image as _Im
+_buf=_io.BytesIO(); _Im.new("RGB",(720,1600),(200,30,30)).save(_buf,"PNG")
+check("screenshot crop variants",len(product_search._image_variants(_buf.getvalue(),"image/png"))==4,"")
+_buf=_io.BytesIO(); _Im.new("RGB",(800,800),(200,30,30)).save(_buf,"PNG")
+check("plain photo no crops",len(product_search._image_variants(_buf.getvalue(),"image/png"))==1,"")
+
 print(f"\n{total[0]} checks, {len(fails)} failures")
 sys.exit(1 if fails else 0)

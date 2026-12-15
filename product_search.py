@@ -374,59 +374,103 @@ def search_live_product(query, catalog=None):
     return search_live_product_result(query)[1]
 
 
+
+def _visual_once(image_bytes, mime):
+    """One visual-search call -> (status, [normalised matches], keywords)."""
+    data_uri = "data:%s;base64,%s" % (mime, base64.b64encode(image_bytes).decode())
+    try:
+        response = requests.post(
+            VISUAL_SEARCH_API, timeout=55,
+            headers={"Content-Type": "application/json",
+                     "User-Agent": "TawZoon-Bot/1.0"},
+            json={"imageBase64": data_uri, "mimeType": mime})
+        if response.status_code != 200:
+            return "unavailable", [], []
+        payload = response.json()
+    except (requests.RequestException, ValueError):
+        return "unavailable", [], []
+    detected = payload.get("detectedItem") or {}
+    keywords = [str(k) for k in (detected.get("keywords") or []) if k]
+    matches = [normalise_product(m) for m in (payload.get("matchedProducts") or [])]
+    return "ok", [m for m in matches if m and m.get("sku")], keywords
+
+
+def _image_variants(image_bytes, mime):
+    """Full image + screenshot crops (UI bars removed).
+
+    A customer screenshot is a tall phone capture: status bar, post
+    text and like/comment buttons surround the product photo, and
+    the site visual search often misses exact on the full frame
+    (live 15 Dec: 5 of 7 hoodie screenshots). Cropping to the photo
+    band gives it the same view as a plain product photo.
+    """
+    variants = [(image_bytes, mime)]
+    try:
+        import io
+        from PIL import Image
+        im = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        w, h = im.size
+        if h > w * 1.15:  # tall screenshot, not a plain photo
+            for box in ((0, int(h * .18), w, int(h * .82)),
+                        (0, int(h * .32), w, int(h * .97)),
+                        (int(w * .06), int(h * .26), int(w * .94), int(h * .80))):
+                buf = io.BytesIO()
+                im.crop(box).save(buf, "JPEG", quality=90)
+                variants.append((buf.getvalue(), "image/jpeg"))
+    except Exception:
+        pass  # Pillow missing/unreadable: full image only
+    return variants
+
+
 def visual_search_live(image_bytes, image_mime="image/jpeg"):
     """Site visual search. (status, product, detected_keywords).
 
-    Only a site-verified exact match (isExactMatch or score >=85,
-    the same rule the website UI uses) is returned as found.
+    Tries the full image and screenshot crops in parallel (the API
+    is slow, ~20-30s, and nondeterministic). A product is claimed
+    only on a site exact flag or score >=85, verified on the detail
+    endpoint with the same code. If two different products both
+    score >=85 within 4 points, neither is claimed (similar trap).
     """
     if not image_bytes:
         return "unavailable", None, []
     mime = (image_mime or "image/jpeg").split(";")[0].strip() or "image/jpeg"
-    data_uri = "data:%s;base64,%s" % (
-        mime, base64.b64encode(image_bytes).decode())
-    try:
-        response = requests.post(
-            VISUAL_SEARCH_API, timeout=30,
-            headers={"Content-Type": "application/json",
-                     "User-Agent": "TawZoon-WhatsApp-Bot/1.0"},
-            json={"imageBase64": data_uri, "mimeType": mime})
-        if response.status_code != 200:
-            return "unavailable", None, []
-        payload = response.json()
-    except (requests.RequestException, ValueError):
-        return "unavailable", None, []
-    detected = payload.get("detectedItem") or {}
-    keywords = [str(k) for k in (detected.get("keywords") or []) if k]
-    matches = payload.get("matchedProducts") or []
-    if not matches:
+    variants = _image_variants(image_bytes, mime)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=len(variants)) as ex:
+        results = list(ex.map(lambda v: _visual_once(v[0], v[1]), variants))
+    keywords = []
+    best = {}  # sku -> (score, exact, product)
+    any_ok = False
+    for status, matches, kw in results:
+        if status == "ok":
+            any_ok = True
+            keywords = keywords or kw
+        for top in matches:
+            try:
+                score = float(top.get("match_score"))
+            except (TypeError, ValueError):
+                score = 0.0
+            exact = top.get("is_exact_match") is True
+            if not exact and score < 85:
+                continue
+            sku = top["sku"].upper()
+            if sku not in best or score > best[sku][0]:
+                best[sku] = (score, exact, top)
+    if not best:
+        return ("not_found" if any_ok else "unavailable"), None, keywords
+    ranked = sorted(best.values(), key=lambda x: (x[1], x[0]), reverse=True)
+    score, exact, top = ranked[0]
+    if len(ranked) > 1 and not exact and ranked[1][0] >= score - 4:
+        print(f"Visual ambiguous {[(r[2]['sku'], r[0]) for r in ranked]}", flush=True)
         return "not_found", None, keywords
-    # STRICT exact rule: a similar/low-score product must never be
-    # presented as found. Only isExactMatch or score >=85 counts,
-    # and even then the product must verify on the detail endpoint
-    # with the same code before it may be claimed.
-    for raw in matches:
-        top = normalise_product(raw)
-        if not top or not top.get("sku"):
-            continue
-        score = top.get("match_score")
-        try:
-            score = float(score)
-        except (TypeError, ValueError):
-            score = None
-        if not (top.get("is_exact_match") is True
-                or (score is not None and score >= 85)):
-            continue
-        status, detail = fetch_product_detail(top["sku"])
-        if status == "found" and detail and detail.get("sku") \
-                and detail["sku"].upper() == top["sku"].upper():
-            detail["match_score"] = score
-            detail["is_exact_match"] = top.get("is_exact_match")
-            return "found", detail, keywords
-        # Exact-flagged but unverifiable (deleted/inactive/mismatch):
-        # do not claim it, and do not fall through to a similar one.
-        return "not_found", None, keywords
+    status, detail = fetch_product_detail(top["sku"])
+    if status == "found" and detail and detail.get("sku") \
+            and detail["sku"].upper() == top["sku"].upper():
+        detail["match_score"] = score
+        detail["is_exact_match"] = exact
+        return "found", detail, keywords
     return "not_found", None, keywords
+
 
 
 def format_product_reply(product):

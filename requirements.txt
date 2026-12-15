@@ -1,3 +1,4 @@
 Flask>=3.0
 python-dotenv
 requests
+Pillow>=10

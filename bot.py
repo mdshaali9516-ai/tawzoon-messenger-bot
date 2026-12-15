@@ -14,7 +14,7 @@ from product_search import (EXACT_NOT_FOUND_REPLY,
     FALLBACK_REPLY as PRODUCT_FALLBACK, INVALID_SKU_REPLY,
     extract_sku, format_product_reply, is_likely_product_query,
     normalize, search_live_product, search_live_product_result,
-    visual_search_live)
+    visual_search_live, fetch_catalog)
 from faq import detect_intent, intent_reply, faq_reply, LINKS_BLOCK
 load_dotenv()
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "")
@@ -146,11 +146,15 @@ def _handle_locked(sender,message):
     recent_image_url=None
     if is_image:
         image_bytes,image_mime=fetch_image_bytes(image_url)
-        RECENT_IMAGES[sender]={"bytes":image_bytes,"mime":image_mime,"url":image_url,"caption":text,"at":time.time()}
-        digest=hashlib.sha256(image_bytes or image_url.encode()).hexdigest()
-        if _is_duplicate_trigger(sender,"image",digest,IMAGE_DEDUPE_TTL): return
+        # A NEW screenshot always gets a reply, even if the same
+        # product/bytes were answered before (webhook retries are
+        # already stopped by message-id). Dedupe only stops the
+        # picture + "ata ase" double reply, via answered_at below.
+        RECENT_IMAGES[sender]={"bytes":image_bytes,"mime":image_mime,"url":image_url,"caption":text,"at":time.time(),"answered_at":0}
     elif is_image_followup(text):
         recent=RECENT_IMAGES.get(sender)
+        if recent and time.time()-recent.get("answered_at",0)<=180:
+            return  # this picture already answered; no double reply
         if recent and time.time()-recent["at"]<=RECENT_IMAGE_TTL:
             is_image=True; image_bytes,image_mime=recent["bytes"],recent["mime"]
             recent_image_url=recent.get("url")
@@ -192,15 +196,8 @@ def _handle_locked(sender,message):
         (PRODUCT_FALLBACK.strip(),EXACT_NOT_FOUND_REPLY.strip(),INVALID_SKU_REPLY.strip()))
     if (_product_picture or intent=="product_buy" or any(w in low for w in ("kinbo","kinte chai","nite chai","কিনব","কিনতে চাই"))) and WHATSAPP_NUMBER not in reply:
         reply=reply.rstrip()+"\nস্যার, এই নাম্বারে কথা বলুন, আপনার প্রোডাক্টটা দ্রুত ডেলিভারি হয়ে যাবে: "+WHATSAPP_NUMBER
-    product_key=None
-    m=re.search(r"\?product=(SKU-[A-Z0-9-]+)",reply)
-    if m: product_key=m.group(1)
-    elif reply.strip() in (PRODUCT_FALLBACK.strip(),EXACT_NOT_FOUND_REPLY.strip(),INVALID_SKU_REPLY.strip()):
-        product_key="reply:"+hashlib.sha256(reply.strip().encode()).hexdigest()
-    if product_key:
-        now=time.time(); prev_key,prev_expiry=RECENT_PRODUCT_REPLIES.get(sender,(None,0))
-        if prev_key==product_key and prev_expiry>now: return
-        RECENT_PRODUCT_REPLIES[sender]=(product_key,now+PRODUCT_REPLY_DEDUPE_TTL)
+    if is_image and sender in RECENT_IMAGES:
+        RECENT_IMAGES[sender]["answered_at"]=time.time()
     if intent=="human_handoff": HUMAN_PAUSED[sender]=time.time()+60
     if reply.startswith("ওয়ালাইকুমুস সালাম") or "whatsapp.com/channel" in reply:
         send_message(sender,reply)
@@ -303,12 +300,18 @@ def _strict_name_reply(name):
     """Exact live reply only when the catalog title equals the
     visible/caption title word for word (normalised). A subset or
     near match is a similar product and must never be claimed."""
-    status, product = search_live_product_result(name)
-    if status == "found" and product:
-        wanted = normalize(name)
-        if wanted and wanted in (normalize(product.get("name")),
-                                 normalize(product.get("name_bn"))):
-            return format_product_reply(product)
+    wanted = normalize(name)
+    if not wanted:
+        return None
+    # Duplicate titles exist live ("Stylish Hoodie for Men" is
+    # several SKUs): claim by name only when exactly ONE product
+    # carries that exact title, else fall through to visual/SKU.
+    exact = [p for p in fetch_catalog(name)
+             if wanted in (normalize(p.get("name")),
+                           normalize(p.get("name_bn")))]
+    skus = {p.get("sku") for p in exact if p.get("sku")}
+    if len(skus) == 1:
+        return format_product_reply(exact[0])
     return None
 
 

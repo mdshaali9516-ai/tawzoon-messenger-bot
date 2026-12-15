@@ -184,7 +184,7 @@ def provider_slots():
 # ------------------------------------------------------------
 #  PROVIDER CALLS
 # ------------------------------------------------------------
-def _ask_gemini(api_key, model, message, image_url=None, image_bytes=None, image_mime=None, system_prompt=None, temperature=0.4, timeout=6):
+def _ask_gemini(api_key, model, message, image_url=None, image_bytes=None, image_mime=None, system_prompt=None, temperature=0.4, timeout=6, max_tokens=400, json_mode=False):
     parts = [{"text": message or "Customer sent this screenshot. Reply helpfully in Bangla."}]
     if image_bytes:
         parts.append({"inline_data": {"mime_type": image_mime or "image/jpeg",
@@ -209,7 +209,10 @@ def _ask_gemini(api_key, model, message, image_url=None, image_bytes=None, image
             json={
                 "system_instruction": {"parts": [{"text": system_prompt or SYSTEM_PROMPT}]},
                 "contents": [{"role": "user", "parts": parts}],
-                "generationConfig": {"temperature": temperature, "maxOutputTokens": 400},
+                "generationConfig": {"temperature": temperature,
+                    "maxOutputTokens": max_tokens,
+                    **({"responseMimeType": "application/json",
+                        "thinkingConfig": {"thinkingBudget": 0}} if json_mode else {})},
             },
             timeout=timeout,
         )
@@ -226,7 +229,11 @@ def _ask_gemini(api_key, model, message, image_url=None, image_bytes=None, image
         return None
 
 
-def _ask_openai_compatible(api_key, base_url, model, name, message, image_url=None, system_prompt=None, temperature=0.4):
+def _ask_openai_compatible(api_key, base_url, model, name, message, image_url=None, system_prompt=None, temperature=0.4, image_bytes=None, image_mime=None):
+    if image_bytes and not image_url:
+        image_url = "data:%s;base64,%s" % (
+            image_mime or "image/jpeg",
+            base64.b64encode(image_bytes).decode())
     if image_url:
         content = [
             {"type": "text",
@@ -349,11 +356,16 @@ def parse_screenshot_extraction(reply):
         if (cand["sku"] or cand["name"]) and key not in seen:
             seen.add(key)
             candidates.append(cand)
-    ambiguous = data.get("ambiguous") is True and len(candidates) > 1
+    main_sku = _clean_sku(data.get("sku"))
+    main_name = _clean_name(data.get("name"))
+    # A visible main SKU/title (e.g. one post showing 4 colours of
+    # the SAME product) wins over an ambiguous flag — never erase it.
+    ambiguous = (data.get("ambiguous") is True and len(candidates) > 1
+                 and not main_sku)
     return {
         "kind": kind,
-        "sku": "" if ambiguous else _clean_sku(data.get("sku")),
-        "name": "" if ambiguous else _clean_name(data.get("name")),
+        "sku": "" if ambiguous else main_sku,
+        "name": "" if ambiguous else main_name,
         "name_truncated": data.get("name_truncated") is True,
         "ambiguous": ambiguous,
         "candidates": candidates[:4],
@@ -383,17 +395,21 @@ def extract_screenshot_product_info(image_bytes=None, image_mime=None,
         reply = _ask_gemini(key, model, message, image_url=image_url,
                             image_bytes=image_bytes, image_mime=image_mime,
                             system_prompt=EXTRACT_PROMPT,
-                            temperature=0, timeout=15)
+                            temperature=0, timeout=25,
+                            max_tokens=1200, json_mode=True)
         info = parse_screenshot_extraction(reply)
         if info:
             return info
-    if image_url:
+        print(f"Screenshot OCR {name}: no usable JSON "
+              f"({str(reply)[:120]!r})", flush=True)
+    if image_url or image_bytes:
         for name, kind, key, base_url, model in slots:
             if kind == "gemini":
                 continue
             reply = _ask_openai_compatible(
                 key, base_url, model, name, message, image_url=image_url,
-                system_prompt=EXTRACT_PROMPT, temperature=0)
+                system_prompt=EXTRACT_PROMPT, temperature=0,
+                image_bytes=image_bytes, image_mime=image_mime)
             info = parse_screenshot_extraction(reply)
             if info:
                 return info

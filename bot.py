@@ -27,11 +27,11 @@ PORT = int(os.getenv("PORT", "5000"))
 PAGE_ID = "370627092795447"
 SEND_API_URL = "https://graph.facebook.com/v21.0/me/messages"
 WHATSAPP_NUMBER = "01337176925"
-# Pause rule (Sha Ali 15 Dec): Messenger handoff has NO
-# wait/30-min wording (WhatsApp only); AI resumes after 10 min;
-# team manual reply pauses AI 5 min after last manual echo.
-# Per chat; other chats continue. Env overrides for live test.
-HUMAN_HANDOFF_PAUSED = {}
+# Pause rule (Sha Ali 16 Dec): Messenger human handoff has
+# NO pause at all (and no wait/30-min wording; WhatsApp only)
+# — admin + WhatsApp number, then next message replies
+# normally. ONLY team manual reply/typing pauses AI, 5 min
+# after the last manual echo. Per chat; other chats continue.
 ANNOYANCE_WINDOW_SECONDS = 600
 ANNOYANCE_EVENTS = {}
 def _pause_seconds(env_name, default):
@@ -40,9 +40,7 @@ def _pause_seconds(env_name, default):
     try: seconds=int(float(raw))
     except (TypeError,ValueError): return default
     return min(seconds,24*60*60) if seconds>0 else default
-def handoff_pause_seconds(): return _pause_seconds("HANDOFF_PAUSE_SECONDS",600)
 def manual_pause_seconds(): return _pause_seconds("MANUAL_PAUSE_SECONDS",300)
-HANDOFF_PAUSE_SECONDS=handoff_pause_seconds()
 MANUAL_PAUSE_SECONDS=manual_pause_seconds()
 # Stale webhook replay guard (Messenger event timestamp ms):
 # ignore customer events older than 10 min entirely.
@@ -288,7 +286,7 @@ def handle_event(event):
         rid=str(event.get("recipient",{}).get("id") or "")
         if rid and rid!=PAGE_ID:
             if "bot on" in (message.get("text") or "").lower():
-                HUMAN_PAUSED.pop(rid,None); HUMAN_HANDOFF_PAUSED.pop(rid,None)
+                HUMAN_PAUSED.pop(rid,None)
             else: HUMAN_PAUSED[rid]=time.time()+manual_pause_seconds()
         return
     if _is_stale_event(event): return
@@ -341,7 +339,7 @@ def handle_event(event):
         _handle_locked(sender,message,_claimed_state)
 
 def _handle_locked(sender,message,claimed_state=None):
-    if _manual_paused(sender) or _human_handoff_paused(sender): return
+    if _manual_paused(sender): return
     text=(message.get("text") or "").strip()
     _audio_url=extract_audio_url(message)
     if _audio_url and not text:
@@ -429,11 +427,12 @@ def _handle_locked(sender,message,claimed_state=None):
         reply="ছবিটা এখনো পাই নাই। প্রোডাক্টের ছবিটা আবার পাঠাবেন? ছবি পেলেই নাম, কোড আর দাম জানিয়ে দিচ্ছি।"
         send_message(sender,add_respect(reply,name,sender=sender,context=_context_text(sender),customer_text=text)); return
     _ctx=_context_text(sender)
-    if not is_image and _handoff_trigger(sender,text):
+    _ht=_handoff_trigger(sender,text) if not is_image else None
+    if _ht:
         _remember(sender,"customer",text)
-        _start_human_handoff(sender,"explicit-or-annoyed")
-        _remember(sender,"business",HANDOFF_REPLY)
-        send_message(sender,HANDOFF_REPLY); return
+        _reply=_human_handoff_reply(sender,_ht)
+        _remember(sender,"business",_reply)
+        send_message(sender,_reply); return
     try:
         _remember(sender,"customer",text or "[product photo]")
         reply=build_reply(text,has_image=is_image,image_bytes=image_bytes,image_mime=image_mime,context=_ctx)
@@ -471,7 +470,6 @@ def _handle_locked(sender,message,claimed_state=None):
         # may have registered while the search was running.
         with _STATE_LOCK:
             _state["state"]="answered"; _state["answered_at"]=time.time()
-    if intent in ("human_handoff","emergency"): _start_human_handoff(sender,intent)
     _remember(sender,"business",reply)
     if reply.startswith("ওয়ালাইকুমুস সালাম") or "whatsapp.com/channel" in reply:
         send_message(sender,reply)
@@ -479,12 +477,13 @@ def _handle_locked(sender,message,claimed_state=None):
         send_message(sender,add_respect(reply,name,sender=sender,context=_ctx,customer_text=text))
 
 
-# --- Human handoff: no wait wording, auto-resume 10 min ---
-# Sha Ali 15 Dec 18:20: customer says bot/automation er sathe
-# kotha bolte chai na, human/admin/manush er sathe kotha chai,
-# or is excessively annoyed -> one short human reply, automatic
-# off in that chat 10 minutes, then auto-resume. Other chats
-# continue. A single "faltu" is NOT enough (normal sorry reply).
+# --- Human handoff: no wait wording, NO pause (16 Dec) ---
+# Customer says bot/automation er sathe kotha bolte chai na,
+# human/admin/manush er sathe kotha chai, or is excessively
+# annoyed -> one short admin + WhatsApp number reply, and the
+# bot keeps replying normally to the next message. Only a
+# team manual reply pauses AI (5 min). A single "faltu" is
+# NOT enough (normal sorry reply).
 _BOT_WORDS = ("bot", "automation", "automatic", "robot", "ai",
               "বট", "অটোমেশন", "অটোমেটিক", "রোবট", "এআই")
 _BOT_REFUSAL = ("chai na", "chao na", "bolbo na", "bolte chai na",
@@ -578,16 +577,18 @@ def _handoff_trigger(sender, text, now=None):
     strong + stop in one message, or repeated annoyance
     scoring >=4 within 10 minutes (2 strong, or e.g. faltu +
     faltu service + faltu). One faltu/baje service alone
-    never pauses."""
+    never triggers handoff."""
     now = time.time() if now is None else now
-    if _explicit_human_handoff(text):
-        return "explicit"
     score = _annoyance_score(text)
-    if not score:
-        return None
     t = _handoff_norm(text)
+    # Strong annoyance + stop wins the sorry wording even when
+    # the stop phrase also reads as an explicit refusal.
     if score >= 2 and _phrase_in(t, _STOP_WORDS):
         return "annoyed"
+    if _explicit_human_handoff(text):
+        return "explicit"
+    if not score:
+        return None
     events = [(at, s) for at, s in ANNOYANCE_EVENTS.get(sender, [])
               if now - at <= ANNOYANCE_WINDOW_SECONDS]
     events.append((now, score))
@@ -597,13 +598,11 @@ def _handoff_trigger(sender, text, now=None):
     return None
 
 
-def _start_human_handoff(sender, reason, now=None):
-    now = time.time() if now is None else now
-    HUMAN_HANDOFF_PAUSED[sender] = now + handoff_pause_seconds()
+def _human_handoff_reply(sender, reason):
+    # No pause: next customer message gets a normal reply.
     ANNOYANCE_EVENTS.pop(sender, None)
-    print(f"Human handoff ({reason}) — automatic replies "
-          f"resume after {handoff_pause_seconds()}s in this chat.",
-          flush=True)
+    print(f"Human handoff ({reason}) — admin + WhatsApp "
+          "number sent, bot NOT paused.", flush=True)
     if reason == "annoyed":
         return ("দুঃখিত, বিরক্ত করে ফেললাম। অ্যাডমিন আপনার "
                 "সাথে কথা বলবে। সরাসরি হোয়াটসঅ্যাপে কথা "
@@ -611,18 +610,8 @@ def _start_human_handoff(sender, reason, now=None):
     return HANDOFF_REPLY
 
 
-def _human_handoff_paused(sender, now=None):
-    now = time.time() if now is None else now
-    expiry = HUMAN_HANDOFF_PAUSED.get(sender, 0)
-    if expiry > now:
-        return expiry
-    if expiry:
-        HUMAN_HANDOFF_PAUSED.pop(sender, None)  # auto-resume
-    return 0
-
-
 def _manual_paused(sender, now=None):
-    """Team manual chat: AI off until 10 min after the last
+    """Team manual chat: AI off until 5 min after the last
     manual reply in THIS chat, then auto-reconnects."""
     now = time.time() if now is None else now
     expiry = HUMAN_PAUSED.get(sender, 0)
@@ -905,9 +894,9 @@ VOICE_FAILS = {}  # sender -> (count, expiry)
 VOICE_FAIL_TTL = 300
 
 def _voice_fail_reply(sender):
-    """1st fail: ask resend. 2nd different voice still failing:
-    varied short reply + human handoff pause (never silence it
-    like the old 5-min suppression did live). 3rd+: human has it."""
+    """1st fail: ask resend. 2nd still failing: varied short
+    reply + admin/WhatsApp number. 3rd+: ask to write it.
+    Never pauses/silences the chat (Sha Ali 16 Dec)."""
     now = time.time()
     count, expiry = VOICE_FAILS.get(sender, (0, 0))
     if expiry <= now: count = 0
@@ -916,10 +905,8 @@ def _voice_fail_reply(sender):
     if count == 1:
         return "ভয়েসটা ঠিকমতো শুনতে পাই নাই, আরেকবার পাঠাবেন?"
     if count == 2:
-        HUMAN_HANDOFF_PAUSED[sender] = now + handoff_pause_seconds()
         return "দুঃখিত, এই ভয়েসটাও স্পষ্ট শুনতে পাচ্ছি না। অ্যাডমিন আপনার সাথে কথা বলবে। সরাসরি হোয়াটসঅ্যাপে কথা বলুন: 01337176925"
-    print("Voice fail 3rd+ — human handoff already sent.", flush=True)
-    return None
+    return "ভয়েসটা এখনো স্পষ্ট শুনতে পাচ্ছি না, কথাটা লিখে পাঠালে উত্তর দিচ্ছি। সরাসরি হোয়াটসঅ্যাপে কথা বলুন: 01337176925"
 
 def _voice_fail_reset(sender):
     VOICE_FAILS.pop(sender, None)
@@ -1515,7 +1502,7 @@ def build_reply(text, has_image=False, image_bytes=None, image_mime=None, contex
     Deterministic ONLY: exact product/SKU/picture search +
     selling price + exact link (find_product_reply), exact
     salam (override), order steps / emergency facts, human
-    handoff + owner pause gates (handler), duplicate/claim,
+    handoff reply + manual pause gate (handler), duplicate/claim,
     and exact link appending (_with_links). Greeting, identity,
     bujlam/mane, office, scolding, frustration, outside topic,
     correction, category price and every FAQ topic go to the

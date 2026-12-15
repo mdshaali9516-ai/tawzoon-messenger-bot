@@ -91,4 +91,4 @@ python3 test_bot.py    # 109 checks, no keys/network needed
 
 ## 15 Dec 2026 night — WhatsApp-final port
 
-AI-first short Bangla, TawZoon-এর এজেন্ট identity, sir/madam title lock, salam only if given, delivery Dhaka 70 / outside 120, exact product picture/SKU/name selling-price only, screenshot/logo/comment reading after exact visual search, absent exact-not-found, stale-event guard, handoff admin + WhatsApp number, no wait/30-min wording (WhatsApp only), 10-min AI pause, manual-reply 5-min pause. Local tests: `python3 test_bot.py` (118 checks).
+AI-first short Bangla, TawZoon-এর এজেন্ট identity, sir/madam title lock, salam only if given, delivery Dhaka 70 / outside 120, exact product picture/SKU/name selling-price only, screenshot/logo/comment reading after exact visual search, absent exact-not-found, stale-event guard, handoff admin + WhatsApp number, no wait/30-min wording (WhatsApp only), NO handoff pause (16 Dec — next message replies normally), only manual-reply 5-min pause. Local tests: `python3 test_bot.py` (149 checks).

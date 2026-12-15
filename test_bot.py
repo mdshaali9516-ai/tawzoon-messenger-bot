@@ -104,7 +104,11 @@ check("parser visible SKU beats ambiguous",info.get("ambiguous") is False and in
 check("parser garbage empty",ai.parse_screenshot_extraction("sorry no") == {},"")
 r=send(payload("manush er sathe kotha bolbo","2000"))
 check("handoff admin+number no wait",r and "01337176925" in r[0][1] and "অ্যাডমিন" in r[0][1] and "অপেক্ষা" not in r[0][1] and "৩০ মিনিট" not in r[0][1],r)
-r=send(payload("hello","2000")); check("handoff pause",r==[],r)
+r=send(payload("hello","2000")); check("handoff NO pause next replies",bool(r),r)
+check("no handoff pause state",not hasattr(bot,"HUMAN_HANDOFF_PAUSED") and not hasattr(bot,"handoff_pause_seconds"),"")
+r=send(payload("khub faltu service, ar message dio na","2002"))
+check("annoyed handoff sorry+admin+number",r and "দুঃখিত" in r[0][1] and "01337176925" in r[0][1],r)
+r=send(payload("hello","2002")); check("annoyed handoff NO pause",bool(r),r)
 r=send(payload("hello","2001")); check("other chat continues",bool(r),r)
 bot.RECENT_TRIGGERS.clear()
 r=send(payload("product kinbo","3000")); check("generic buyer ask which no number/link",r and "কোন প্রোডাক্টটা" in r[0][1] and "01337176925" not in r[0][1] and "tawzoon.ai.studio" not in r[0][1],r)
@@ -459,10 +463,11 @@ ai._ask_gemini=_slow_gemini
 _t0=_time.time(); _t=ai.transcribe_audio(b"OggSxx","audio/ogg")
 check("transcribe parallel race fast",_t=="fast transcript" and _time.time()-_t0<2,(_t,_time.time()-_t0))
 ai._ask_gemini=_orig_gemini
-# voice fail: 1st resend, 2nd varied+handoff, 3rd human has it
+# voice fail: 1st resend, 2nd varied+handoff, 3rd write-ask; never silent/paused
 bot.transcribe_audio=lambda b,m:""
 _r=[send(payload(None,"7777",audio=True)) for i in range(3)]
-check("voice fail 1st+2nd varied, 3rd silent",sum(len(x) for x in _r)==2 and _r[0][0][1]!=_r[1][0][1] and "অ্যাডমিন" in _r[1][0][1] and "৩০ মিনিট" not in _r[1][0][1] and "অপেক্ষা" not in _r[1][0][1] and "01337176925" in _r[1][0][1],_r)
+check("voice fail 3 varied replies no silence",sum(len(x) for x in _r)==3 and _r[0][0][1]!=_r[1][0][1] and "অ্যাডমিন" in _r[1][0][1] and "৩০ মিনিট" not in _r[1][0][1] and "অপেক্ষা" not in _r[1][0][1] and "01337176925" in _r[1][0][1] and "লিখে" in _r[2][0][1],_r)
+r=send(payload("hello","7777")); check("voice fail no pause next replies",bool(r),r)
 # hoodie category price: ask which, no generic picture template
 bot.search_live_product_result=lambda t:("not_found",None)
 r=send(payload("ami ekta hoodie kinte chai dam koto hobe","7778"))
@@ -496,7 +501,7 @@ check("ai generic clarify rejected",not ai.validate_reply("কথাটা আ�
 bot.get_ai_reply=lambda *a,**k:(None,None)
 r=send(payload("delivery charge koto","9901"))
 check("delivery 70/120 complete",r and "৭০" in r[0][1] and "১২০" in r[0][1],r)
-check("pause defaults 600/300",bot.handoff_pause_seconds()==600 and bot.manual_pause_seconds()==300,"")
+check("manual pause default 300 only",bot.manual_pause_seconds()==300,"")
 # stale event ignored
 _p=payload("hello","9902"); _p["entry"][0]["messaging"][0]["timestamp"]=int((time.time()-3600)*1000)
 check("stale event ignored",send(_p)==[],_p)
@@ -506,6 +511,13 @@ _echo={"object":"page","entry":[{"messaging":[{"sender":{"id":bot.PAGE_ID},"reci
 send(_echo)
 check("manual pause ~300s",290<bot.HUMAN_PAUSED.get("9903",0)-time.time()<=300,bot.HUMAN_PAUSED.get("9903"))
 check("manual paused chat silent",send(payload("hello","9903"))==[],"")
+check("manual pause other chat continues",bool(send(payload("hello","9908"))),"")
+# manual echo refreshes the 5-min timer
+bot.HUMAN_PAUSED["9903"]=time.time()+10; send(_echo)
+check("manual echo refreshes ~300s",290<bot.HUMAN_PAUSED.get("9903",0)-time.time()<=300,bot.HUMAN_PAUSED.get("9903"))
+# after 5 min expiry AI resumes on its own
+bot.HUMAN_PAUSED["9903"]=time.time()-1
+check("manual pause expiry resumes",bool(send(payload("hello","9903"))),"")
 # title lock: madam correction sticks, never both
 NAMES["9904"]="Rahim"
 send(payload("ami madam, madam bolben","9904"))

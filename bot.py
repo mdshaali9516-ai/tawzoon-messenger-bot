@@ -27,8 +27,8 @@ PORT = int(os.getenv("PORT", "5000"))
 PAGE_ID = "370627092795447"
 SEND_API_URL = "https://graph.facebook.com/v21.0/me/messages"
 WHATSAPP_NUMBER = "01337176925"
-# Pause rule (Sha Ali 15 Dec, ported from WhatsApp final):
-# handoff wording says wait 30 min, AI resumes after 10 min;
+# Pause rule (Sha Ali 15 Dec): Messenger handoff has NO
+# wait/30-min wording (WhatsApp only); AI resumes after 10 min;
 # team manual reply pauses AI 5 min after last manual echo.
 # Per chat; other chats continue. Env overrides for live test.
 HUMAN_HANDOFF_PAUSED = {}
@@ -454,7 +454,8 @@ def _handle_locked(sender,message,claimed_state=None):
     _exact_product = "?product=SKU-" in reply
     _photo_result = is_image and reply.strip() in (
         PRODUCT_FALLBACK.strip(),EXACT_NOT_FOUND_REPLY.strip(),INVALID_SKU_REPLY.strip())
-    if (_exact_product or _photo_result) and WHATSAPP_NUMBER not in reply:
+    if (_exact_product or _photo_result or
+            intent in ("human_handoff","emergency")) and WHATSAPP_NUMBER not in reply:
         reply=reply.rstrip()+"\nহোয়াটসঅ্যাপে কথা বলুন: "+WHATSAPP_NUMBER
     elif WHATSAPP_NUMBER in reply and intent not in ("human_handoff","emergency"):
         # AI/fallback pushed the number without exact product:
@@ -478,7 +479,7 @@ def _handle_locked(sender,message,claimed_state=None):
         send_message(sender,add_respect(reply,name,sender=sender,context=_ctx,customer_text=text))
 
 
-# --- Human handoff: wording 30 min, auto-resume 10 min ---
+# --- Human handoff: no wait wording, auto-resume 10 min ---
 # Sha Ali 15 Dec 18:20: customer says bot/automation er sathe
 # kotha bolte chai na, human/admin/manush er sathe kotha chai,
 # or is excessively annoyed -> one short human reply, automatic
@@ -600,16 +601,14 @@ def _start_human_handoff(sender, reason, now=None):
     now = time.time() if now is None else now
     HUMAN_HANDOFF_PAUSED[sender] = now + handoff_pause_seconds()
     ANNOYANCE_EVENTS.pop(sender, None)
-    print(f"Human handoff ({reason}) — wording says 30 min, "
-          f"automatic replies resume after "
-          f"{handoff_pause_seconds()}s in this chat.",
+    print(f"Human handoff ({reason}) — automatic replies "
+          f"resume after {handoff_pause_seconds()}s in this chat.",
           flush=True)
     if reason == "annoyed":
-        return ("দুঃখিত, বিরক্ত করে ফেললাম। ঠিক আছে, আপনি "
-                "অপেক্ষা করুন। ৩০ মিনিটের মধ্যে কেউ এসে "
-                "আপনার সাথে কথা বলবে।")
-    return ("ঠিক আছে, আপনি অপেক্ষা করুন। ৩০ মিনিটের মধ্যে "
-            "কেউ এসে আপনার সাথে কথা বলবে।")
+        return ("দুঃখিত, বিরক্ত করে ফেললাম। অ্যাডমিন আপনার "
+                "সাথে কথা বলবে। সরাসরি হোয়াটসঅ্যাপে কথা "
+                f"বলুন: {WHATSAPP_NUMBER}")
+    return HANDOFF_REPLY
 
 
 def _human_handoff_paused(sender, now=None):
@@ -918,7 +917,7 @@ def _voice_fail_reply(sender):
         return "ভয়েসটা ঠিকমতো শুনতে পাই নাই, আরেকবার পাঠাবেন?"
     if count == 2:
         HUMAN_HANDOFF_PAUSED[sender] = now + handoff_pause_seconds()
-        return "দুঃখিত, এই ভয়েসটাও স্পষ্ট শুনতে পাচ্ছি না। আপনি অপেক্ষা করুন, ৩০ মিনিটের মধ্যে কেউ এসে আপনার সাথে কথা বলবে। হোয়াটসঅ্যাপে কথা বলুন: 01337176925"
+        return "দুঃখিত, এই ভয়েসটাও স্পষ্ট শুনতে পাচ্ছি না। অ্যাডমিন আপনার সাথে কথা বলবে। সরাসরি হোয়াটসঅ্যাপে কথা বলুন: 01337176925"
     print("Voice fail 3rd+ — human handoff already sent.", flush=True)
     return None
 

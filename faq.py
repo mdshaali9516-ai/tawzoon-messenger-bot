@@ -45,11 +45,12 @@ LINKS_BLOCK = (
     f"{GUIDE_LINK}"
 )
 
-# Human handoff on Messenger: exact wait wording (Sha Ali
-# 15 Dec) + WhatsApp number for direct human talk.
+# Human handoff on Messenger (Sha Ali 16 Dec): NO wait/30-min
+# line here — that wording stays on WhatsApp only. Short:
+# admin will talk + WhatsApp number for direct human talk.
 HANDOFF_REPLY = (
-    "ঠিক আছে, আপনি অপেক্ষা করুন। ৩০ মিনিটের মধ্যে কেউ এসে "
-    "আপনার সাথে কথা বলবে। হোয়াটসঅ্যাপে কথা বলুন: "
+    "ঠিক আছে, অ্যাডমিন আপনার সাথে কথা বলবে। "
+    "সরাসরি হোয়াটসঅ্যাপে কথা বলুন: "
     f"{WHATSAPP}"
 )
 PRODUCT_FALLBACK_REPLY = (

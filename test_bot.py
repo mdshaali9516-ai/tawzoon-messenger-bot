@@ -103,7 +103,7 @@ info=ai.parse_screenshot_extraction('{"kind":"product","sku":"SKU-32633","name":
 check("parser visible SKU beats ambiguous",info.get("ambiguous") is False and info.get("sku")=="32633",info)
 check("parser garbage empty",ai.parse_screenshot_extraction("sorry no") == {},"")
 r=send(payload("manush er sathe kotha bolbo","2000"))
-check("handoff with number",r and "01337176925" in r[0][1] and "অপেক্ষা" in r[0][1],r)
+check("handoff admin+number no wait",r and "01337176925" in r[0][1] and "অ্যাডমিন" in r[0][1] and "অপেক্ষা" not in r[0][1] and "৩০ মিনিট" not in r[0][1],r)
 r=send(payload("hello","2000")); check("handoff pause",r==[],r)
 r=send(payload("hello","2001")); check("other chat continues",bool(r),r)
 bot.RECENT_TRIGGERS.clear()
@@ -400,7 +400,7 @@ check("pai nai product not link resend",
       r and "আবার পাঠিয়ে দিচ্ছি" not in r[0][1] and "download" not in r[0][1], r)
 r = send(payload("malik er sathe kotha bolbo", "5008"))
 check("malik talk is handoff not owner name",
-      r and "শা আলী" not in r[0][1] and "অপেক্ষা" in r[0][1], r)
+      r and "শা আলী" not in r[0][1] and "অ্যাডমিন" in r[0][1] and "01337176925" in r[0][1] and "অপেক্ষা" not in r[0][1] and "৩০ মিনিট" not in r[0][1], r)
 bot.get_ai_reply = _mock_ai("কাজটা এখান থেকেই শুরু করতে পারবেন।")
 r = send(payload("office e giye kaj korte chai", "5009"))
 check("office mention not office-only answer",
@@ -462,7 +462,7 @@ ai._ask_gemini=_orig_gemini
 # voice fail: 1st resend, 2nd varied+handoff, 3rd human has it
 bot.transcribe_audio=lambda b,m:""
 _r=[send(payload(None,"7777",audio=True)) for i in range(3)]
-check("voice fail 1st+2nd varied, 3rd silent",sum(len(x) for x in _r)==2 and _r[0][0][1]!=_r[1][0][1] and "৩০ মিনিটের মধ্যে" in _r[1][0][1] and "01337176925" in _r[1][0][1],_r)
+check("voice fail 1st+2nd varied, 3rd silent",sum(len(x) for x in _r)==2 and _r[0][0][1]!=_r[1][0][1] and "অ্যাডমিন" in _r[1][0][1] and "৩০ মিনিট" not in _r[1][0][1] and "অপেক্ষা" not in _r[1][0][1] and "01337176925" in _r[1][0][1],_r)
 # hoodie category price: ask which, no generic picture template
 bot.search_live_product_result=lambda t:("not_found",None)
 r=send(payload("ami ekta hoodie kinte chai dam koto hobe","7778"))

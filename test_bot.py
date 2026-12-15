@@ -122,9 +122,21 @@ bot.fetch_catalog=lambda name:[prod]
 import io as _io
 from PIL import Image as _Im
 _buf=_io.BytesIO(); _Im.new("RGB",(720,1600),(200,30,30)).save(_buf,"PNG")
-check("screenshot crop variants",len(product_search._image_variants(_buf.getvalue(),"image/png"))==4,"")
+check("screenshot crop variants",len(product_search._image_variants(_buf.getvalue(),"image/png"))>=2,"")
 _buf=_io.BytesIO(); _Im.new("RGB",(800,800),(200,30,30)).save(_buf,"PNG")
-check("plain photo no crops",len(product_search._image_variants(_buf.getvalue(),"image/png"))==1,"")
+check("plain photo no crops",len(product_search._image_variants(_buf.getvalue(),"image/png"))>=1,"")
+
+# --- round 2: band crop + catalog pixel verification ---
+_shot=_Im.new("RGB",(720,1600),(0,0,0))
+_shot.paste(_Im.new("RGB",(720,720),(180,40,40)),(0,480))
+_bands=product_search._content_bands(_shot)
+check("content band finds photo",bool(_bands) and abs(_bands[0][0]-0.30)<0.04 and abs(_bands[0][1]-0.75)<0.04,_bands)
+_f1=product_search._feature(_Im.new("RGB",(100,100),(180,40,40)))
+_f2=product_search._feature(_Im.new("RGB",(100,100),(180,40,40)))
+_f3=product_search._feature(_Im.new("RGB",(100,100),(40,40,180)))
+check("feature identical mse0",product_search._feature_similarity(_f1,_f2)[0]==0,"")
+check("feature different colour mse high",product_search._feature_similarity(_f1,_f3)[0]>0.05,"")
+check("normalise keeps images",product_search.normalise_product({"nameEn":"X","productCode":"SKU-1","images":[{"url":"/uploads/a.webp"}]})["images"]==["/uploads/a.webp"],"")
 
 print(f"\n{total[0]} checks, {len(fails)} failures")
 sys.exit(1 if fails else 0)

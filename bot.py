@@ -134,6 +134,21 @@ def handle_event(event):
         return
     sender=str(event.get("sender",{}).get("id") or "")
     if not sender or sender==PAGE_ID: return
+    # Caption race (live 15 Dec, brown Ferrari double reply): the
+    # "ata ase" text event can arrive BEFORE the image event, so
+    # register the pending image before taking the sender lock and
+    # let a follow-up text wait briefly for it instead of sending
+    # a generic reply first and a second reply for the picture.
+    _url=extract_image_url(message)
+    if _url:
+        RECENT_IMAGES[sender]={"bytes":None,"mime":None,"url":_url,
+            "caption":(message.get("text") or "").strip(),
+            "at":time.time(),"answered_at":0,"pending":True}
+    elif is_image_followup((message.get("text") or "").strip()):
+        for _ in range(16):
+            _r=RECENT_IMAGES.get(sender)
+            if _r and time.time()-_r.get("at",0)<=RECENT_IMAGE_TTL: break
+            time.sleep(0.5)
     with _sender_lock(sender):
         _handle_locked(sender,message)
 
@@ -145,6 +160,10 @@ def _handle_locked(sender,message):
     is_image=bool(image_url); image_bytes=image_mime=None
     recent_image_url=None
     if is_image:
+        _pend=RECENT_IMAGES.get(sender) or {}
+        if _pend.get("url")==image_url and _pend.get("claimed_by_followup") \
+                and time.time()-_pend.get("answered_at",0)<=180:
+            return  # follow-up text already answered this picture
         image_bytes,image_mime=fetch_image_bytes(image_url)
         # A NEW screenshot always gets a reply, even if the same
         # product/bytes were answered before (webhook retries are
@@ -156,6 +175,7 @@ def _handle_locked(sender,message):
         if recent and time.time()-recent.get("answered_at",0)<=180:
             return  # this picture already answered; no double reply
         if recent and time.time()-recent["at"]<=RECENT_IMAGE_TTL:
+            recent["claimed_by_followup"]=True
             is_image=True; image_bytes,image_mime=recent["bytes"],recent["mime"]
             recent_image_url=recent.get("url")
             if not image_bytes:

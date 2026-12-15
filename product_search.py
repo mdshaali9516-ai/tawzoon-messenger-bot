@@ -227,6 +227,8 @@ def normalise_product(product):
         "colors": _colors(product),
         "category": str(_field(product, "parentSub", "subcategoryBn",
                                "subcategoryEn", "categorySlug") or "").strip(),
+        "images": [i.get("url") for i in (product.get("images") or [])
+                   if isinstance(i, dict) and i.get("url")],
         "match_score": product.get("_matchScore"),
         "is_exact_match": product.get("_isExactMatch"),
         # Verified exact-link pattern; only from the live product code.
@@ -395,82 +397,293 @@ def _visual_once(image_bytes, mime):
     return "ok", [m for m in matches if m and m.get("sku")], keywords
 
 
-def _image_variants(image_bytes, mime):
-    """Full image + screenshot crops (UI bars removed).
+# ---------- deterministic catalog image verification ----------
+# Live 15 Dec round 2: the site visual API is nondeterministic and,
+# after WhatsApp/Messenger JPEG compression, often ties many SKUs at
+# the same score (90) or drops the true product to 68, so score-only
+# claiming gave false "exact product not found" for catalog products
+# (maroon Ferrari, green/black Only God). The screenshot photo is
+# usually the catalog photo itself, so we verify directly: crop the
+# photo band out of the screenshot (UI/black bars removed), then
+# compare it pixel-wise with candidate catalog images. True matches
+# measured MSE 0.003-0.009 / corr 0.91-0.99; a grid screenshot with
+# no single product measured MSE 0.046 / corr 0.06 (no claim).
+_IMG_FEATURE_CACHE = {}
 
-    A customer screenshot is a tall phone capture: status bar, post
-    text and like/comment buttons surround the product photo, and
-    the site visual search often misses exact on the full frame
-    (live 15 Dec: 5 of 7 hoodie screenshots). Cropping to the photo
-    band gives it the same view as a plain product photo.
-    """
-    variants = [(image_bytes, mime)]
+
+def _jpeg_bytes(im, quality=90):
+    import io
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=quality)
+    return buf.getvalue()
+
+
+def _content_bands(im):
+    """Photo bands in a tall screenshot: rows that are not uniform
+    black/white UI bars. Returns [(start_frac, end_frac), ...]."""
+    small = im.resize((90, 200))
+    px = list(small.getdata())
+    bands, start = [], None
+    for y in range(200):
+        row = px[y * 90:(y + 1) * 90]
+        vals = [sum(p) / 3.0 for p in row]
+        mean = sum(vals) / len(vals)
+        var = sum((v - mean) ** 2 for v in vals) / len(vals)
+        content = var ** 0.5 > 12 or 25 < mean < 235
+        if content and start is None:
+            start = y
+        if not content and start is not None:
+            if y - start > 15:
+                bands.append((start / 200.0, y / 200.0))
+            start = None
+    if start is not None and 200 - start > 15:
+        bands.append((start / 200.0, 1.0))
+    return bands
+
+
+def _screenshot_crops(im):
+    """Band crops (with small boundary variations) + fixed crops."""
+    w, h = im.size
+    crops = []
+    for s, e in _content_bands(im):
+        for ds, de in ((0, 0), (-.02, .02), (.02, -.02), (-.04, 0), (0, .04)):
+            crops.append(im.crop((0, int(h * max(s + ds, 0)), w,
+                                  int(h * min(e + de, 1)))))
+    if h > w * 1.15:
+        for box in ((0, int(h * .18), w, int(h * .82)),
+                    (0, int(h * .32), w, int(h * .97))):
+            crops.append(im.crop(box))
+    return crops or [im]
+
+
+def _image_variants(image_bytes, mime):
+    """JPEG variants for the visual API: photo-band crop first
+    (closest to a plain product photo), then full frame. Sending
+    JPEG instead of a large PNG also avoids API timeouts."""
     try:
         import io
         from PIL import Image
         im = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-        w, h = im.size
-        if h > w * 1.15:  # tall screenshot, not a plain photo
-            for box in ((0, int(h * .18), w, int(h * .82)),
-                        (0, int(h * .32), w, int(h * .97)),
-                        (int(w * .06), int(h * .26), int(w * .94), int(h * .80))):
-                buf = io.BytesIO()
-                im.crop(box).save(buf, "JPEG", quality=90)
-                variants.append((buf.getvalue(), "image/jpeg"))
+        crops = _screenshot_crops(im)
+        variants = [(_jpeg_bytes(crops[0]), "image/jpeg"),
+                    (_jpeg_bytes(im), "image/jpeg")]
+        if len(crops) > 1:
+            variants.append((_jpeg_bytes(crops[min(3, len(crops) - 1)]),
+                             "image/jpeg"))
+        return variants
     except Exception:
-        pass  # Pillow missing/unreadable: full image only
-    return variants
+        return [(image_bytes, mime)]
+
+
+def _feature(im, size=44):
+    """Downscaled RGB pixels + per-channel mean/std for MSE/corr."""
+    px = list(im.resize((size, size)).getdata())
+    channels = [[p[c] / 255.0 for p in px] for c in range(3)]
+    stats = []
+    for ch in channels:
+        mean = sum(ch) / len(ch)
+        var = sum((v - mean) ** 2 for v in ch) / len(ch)
+        stats.append((mean, var ** 0.5 or 1e-9))
+    return channels, stats
+
+
+def _feature_similarity(feat_a, feat_b):
+    """(mse, mean per-channel correlation)."""
+    mse_total, corrs = 0.0, []
+    for c in range(3):
+        a, b = feat_a[0][c], feat_b[0][c]
+        ma, sa = feat_a[1][c]
+        mb, sb = feat_b[1][c]
+        mse = cov = 0.0
+        for x, y in zip(a, b):
+            d = x - y
+            mse += d * d
+            cov += (x - ma) * (y - mb)
+        mse_total += mse / len(a)
+        corrs.append(cov / len(a) / (sa * sb))
+    return mse_total / 3.0, sum(corrs) / 3.0
+
+
+def _candidate_image_feature(url):
+    if url in _IMG_FEATURE_CACHE:
+        return _IMG_FEATURE_CACHE[url]
+    feat = None
+    try:
+        import io
+        from PIL import Image
+        full = url if url.startswith("http") else TAWZOON_SITE.rstrip("/") + url
+        r = requests.get(full, timeout=12,
+                         headers={"User-Agent": "TawZoon-Bot/1.0"})
+        if r.status_code == 200 and r.content:
+            feat = _feature(Image.open(io.BytesIO(r.content)).convert("RGB"))
+    except Exception:
+        feat = None
+    if len(_IMG_FEATURE_CACHE) > 600:
+        _IMG_FEATURE_CACHE.clear()
+    _IMG_FEATURE_CACHE[url] = feat
+    return feat
+
+
+def _catalog_candidates(keywords, visual_skus):
+    """Candidate products (with images) from visual-API SKUs and
+    keyword catalog search, so the true product is in the set even
+    when the visual API scored it low or tied it with others."""
+    by_sku = {}
+    for sku in visual_skus:
+        status, payload = _get_json(PRODUCT_API + "/" + quote(sku))
+        if status == 200 and isinstance(payload, dict):
+            p = normalise_product(payload)
+            if p and p.get("sku"):
+                by_sku[p["sku"].upper()] = p
+    terms = []
+    for kw in keywords:
+        for word in re.findall(r"[a-z]{4,}", str(kw).lower()):
+            if word not in terms and word not in ("winter", "premium",
+                                                  "stylish", "mens", "men"):
+                terms.append(word)
+    _cat = ("hoodie", "shirt", "pant", "jacket", "panjabi", "saree",
+            "shoes", "sneakers", "watch", "bag", "tshirt", "trouser")
+    terms.sort(key=lambda w: _cat.index(w) if w in _cat else 99)
+    for term in terms[:2]:
+        for p in fetch_catalog(term):
+            if p.get("sku"):
+                by_sku.setdefault(p["sku"].upper(), p)
+    return list(by_sku.values())[:90]
+
+
+def _verify_by_catalog_images(im, candidates, priority_skus=()):
+    """Best per-SKU pixel match of screenshot crops vs catalog
+    images. Returns [(mse, corr, product), ...] sorted best first."""
+    crop_feats = [_feature(c) for c in _screenshot_crops(im)[:8]]
+    jobs = []
+    for p in candidates:
+        # All images for visual-matched SKUs (the exact colour
+        # photo is often image 4+); first 4 for catalog candidates.
+        limit = 8 if p["sku"].upper() in priority_skus else 4
+        for url in (p.get("images") or [])[:limit]:
+            jobs.append((p, url))
+    jobs = jobs[:270]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=24) as ex:
+        feats = list(ex.map(lambda j: _candidate_image_feature(j[1]), jobs))
+    best = {}
+    for (p, _url), feat in zip(jobs, feats):
+        if feat is None:
+            continue
+        for cf in crop_feats:
+            mse, corr = _feature_similarity(cf, feat)
+            sku = p["sku"].upper()
+            if sku not in best or mse < best[sku][0]:
+                best[sku] = (mse, corr, p)
+    return sorted(best.values(), key=lambda x: x[0])
 
 
 def visual_search_live(image_bytes, image_mime="image/jpeg"):
-    """Site visual search. (status, product, detected_keywords).
+    """Site visual search + deterministic catalog verification.
+    (status, product, detected_keywords).
 
-    Tries the full image and screenshot crops in parallel (the API
-    is slow, ~20-30s, and nondeterministic). A product is claimed
-    only on a site exact flag or score >=85, verified on the detail
-    endpoint with the same code. If two different products both
-    score >=85 within 4 points, neither is claimed (similar trap).
+    Sequential, band-crop first: parallel visual calls overload
+    the site API (live: all variants unavailable), and one good
+    call gives keywords/candidates enough for pixel verification
+    against catalog images. Extra variants/retry only run when
+    verification has not claimed yet. A product is claimed only
+    on strong pixel verification with margin, or a site exact /
+    >=85 score with no near tie. Similar never claimed.
     """
     if not image_bytes:
         return "unavailable", None, []
     mime = (image_mime or "image/jpeg").split(";")[0].strip() or "image/jpeg"
+    try:
+        import io
+        from PIL import Image
+        im = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    except Exception:
+        im = None
     variants = _image_variants(image_bytes, mime)
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=len(variants)) as ex:
-        results = list(ex.map(lambda v: _visual_once(v[0], v[1]), variants))
-    keywords = []
-    best = {}  # sku -> (score, exact, product)
-    any_ok = False
-    for status, matches, kw in results:
-        if status == "ok":
-            any_ok = True
-            keywords = keywords or kw
+    if im is not None:
+        crop = _screenshot_crops(im)[0]
+        small = crop.copy(); small.thumbnail((640, 640))
+        variants.append((_jpeg_bytes(small, 72), "image/jpeg"))
+    results, keywords, visual_best = [], [], {}
+    _verified_for = set()
+
+    def absorb(result):
+        nonlocal keywords
+        results.append(result)
+        _st, matches, kw = result
+        keywords = keywords or kw
         for top in matches:
             try:
                 score = float(top.get("match_score"))
             except (TypeError, ValueError):
                 score = 0.0
             exact = top.get("is_exact_match") is True
-            if not exact and score < 85:
-                continue
             sku = top["sku"].upper()
-            if sku not in best or score > best[sku][0]:
-                best[sku] = (score, exact, top)
-    if not best:
-        return ("not_found" if any_ok else "unavailable"), None, keywords
-    ranked = sorted(best.values(), key=lambda x: (x[1], x[0]), reverse=True)
-    score, exact, top = ranked[0]
-    if len(ranked) > 1 and not exact and ranked[1][0] >= score - 4:
-        print(f"Visual ambiguous {[(r[2]['sku'], r[0]) for r in ranked]}", flush=True)
-        return "not_found", None, keywords
-    status, detail = fetch_product_detail(top["sku"])
-    if status == "found" and detail and detail.get("sku") \
-            and detail["sku"].upper() == top["sku"].upper():
-        detail["match_score"] = score
-        detail["is_exact_match"] = exact
-        return "found", detail, keywords
-    return "not_found", None, keywords
+            if sku not in visual_best or score > visual_best[sku][0]:
+                visual_best[sku] = (score, exact, top)
 
+    def verified_claim():
+        if im is None or not (keywords or visual_best):
+            return None
+        key = (frozenset(visual_best), tuple(keywords[:2]))
+        if key in _verified_for:
+            return None
+        _verified_for.add(key)
+        try:
+            candidates = _catalog_candidates(keywords, list(visual_best))
+            ranked_img = _verify_by_catalog_images(im, candidates, set(visual_best))
+        except Exception as exc:
+            print(f"Catalog image verify failed: {exc}", flush=True)
+            return None
+        if not ranked_img:
+            return None
+        mse, corr, top = ranked_img[0]
+        second = ranked_img[1] if len(ranked_img) > 1 else None
+        margin = (second is None or second[0] >= mse * 1.3
+                  or second[1] <= corr - 0.04)
+        vscore, vexact, _vp = visual_best.get(top["sku"].upper(),
+                                              (0, False, None))
+        print(f"Image verify best {top['sku']} mse={mse:.4f} "
+              f"corr={corr:.3f} second="
+              f"{second[2]['sku'] if second else '-'} "
+              f"{second[0]:.4f}/{second[1]:.3f}" if second else
+              f"Image verify best {top['sku']} mse={mse:.4f} corr={corr:.3f}",
+              flush=True)
+        if mse <= 0.012 and corr >= 0.88 and margin \
+                and (vexact or vscore >= 60 or keywords):
+            status, detail = fetch_product_detail(top["sku"])
+            if status == "found" and detail and detail.get("sku") \
+                    and detail["sku"].upper() == top["sku"].upper():
+                detail["match_score"] = vscore
+                detail["is_exact_match"] = True
+                return detail
+        return None
+
+    for variant in variants:
+        absorb(_visual_once(variant[0], variant[1]))
+        detail = verified_claim()
+        if detail:
+            return "found", detail, keywords
+        if results[-1][0] == "ok" and (keywords or visual_best) \
+                and variant is not variants[0]:
+            break
+    any_ok = any(st == "ok" for st, _m, _k in results)
+    strong = {s: v for s, v in visual_best.items() if v[1] or v[0] >= 85}
+    if strong:
+        ranked = sorted(strong.values(), key=lambda x: (x[1], x[0]),
+                        reverse=True)
+        score, exact, top = ranked[0]
+        tied = [r for r in ranked[1:] if not exact and r[0] >= score - 4]
+        if not tied:
+            status, detail = fetch_product_detail(top["sku"])
+            if status == "found" and detail and detail.get("sku") \
+                    and detail["sku"].upper() == top["sku"].upper():
+                detail["match_score"] = score
+                detail["is_exact_match"] = exact
+                return "found", detail, keywords
+        print(f"Visual ambiguous {[(r[2]['sku'], r[0]) for r in ranked]}",
+              flush=True)
+    return ("not_found" if any_ok else "unavailable"), None, keywords
 
 
 def format_product_reply(product):

@@ -975,9 +975,34 @@ def _find_product_reply(text, has_image=False, image_bytes=None, image_mime=None
             reply = _strict_name_reply(text)
             if reply:
                 return reply, None
-        info = extract_screenshot_product_info(
-            image_bytes=image_bytes, image_mime=image_mime,
-            caption=text) or {}
+        # Picture-speed: OCR first with short grace (instant SKU/
+        # name claim never starts visual, as before); if OCR is
+        # slow, visual search runs IN PARALLEL instead of after
+        # OCR waves+crops. Exact rules unchanged.
+        from concurrent.futures import ThreadPoolExecutor as _TPE
+        _ex = _TPE(max_workers=2)
+        _ocr_fut = _ex.submit(extract_screenshot_product_info,
+                              image_bytes=image_bytes,
+                              image_mime=image_mime, caption=text)
+        _visual_fut = [None]
+        def _get_visual():
+            if _visual_fut[0] is not None:
+                try:
+                    return _visual_fut[0].result(timeout=50)
+                except Exception:
+                    return "unavailable", None, []
+            return visual_search_live(image_bytes, image_mime)
+        from concurrent.futures import TimeoutError as _FTimeout
+        try:
+            info = _ocr_fut.result(timeout=2.5) or {}
+        except _FTimeout:
+            _visual_fut[0] = _ex.submit(visual_search_live,
+                                        image_bytes, image_mime)
+            try:
+                info = _ocr_fut.result(timeout=35) or {}
+            except _FTimeout:
+                info = {}
+        _ex.shutdown(wait=False)
         if info.get("kind") in ("text", "app_ui", "logo", "other") \
                 and info.get("sku"):
             # A visible SKU code in screenshot text still gets
@@ -998,8 +1023,7 @@ def _find_product_reply(text, has_image=False, image_bytes=None, image_mime=None
                     return reply, None
             # Several products: try exact visual/category match
             # first; ask which only if that also fails.
-            status, product, keywords = visual_search_live(
-                image_bytes, image_mime)
+            status, product, keywords = _get_visual()
             if status == "found" and product:
                 return format_product_reply(product), None
             return _ambiguous_screenshot_reply(info.get("candidates") or []), None
@@ -1013,7 +1037,7 @@ def _find_product_reply(text, has_image=False, image_bytes=None, image_mime=None
             reply = _strict_name_reply(info["name"])
             if reply:
                 return reply, None
-        status, product, keywords = visual_search_live(image_bytes, image_mime)
+        status, product, keywords = _get_visual()
         if status == "found" and product:
             # Exact visual match wins over every OCR/second-eye
             # reading (live regression: product screenshot got
@@ -1040,6 +1064,8 @@ def _find_product_reply(text, has_image=False, image_bytes=None, image_mime=None
         if status == "not_found":
             return INVALID_SKU_REPLY, None
         return PRODUCT_FALLBACK, None
+    if _work_links_asked(text):
+        return None, None
     if any(word in low for word in _PROTECTED_TEXT):
         return None, None
     if detect_intent(text, has_image=has_image) in _PROTECTED_INTENTS:
@@ -1113,10 +1139,16 @@ def _with_links(reply, intent, text="", context=""):
     reply = re.sub(r"https?://\S+", "", reply)
     reply = re.sub(r"\n*প্রথমে অ্যাপ.*", "", reply, flags=re.S).strip()
     low = (text or "").lower()
-    if intent == "download_help" or any(m in low for m in (
+    _dl_problem = any(m in low for m in (
             "download hocche na", "download korte parsi na",
-            "install hocche na", "app download", "ডাউনলোড হচ্ছে না",
-            "ডাউনলোড করতে পারছি না", "অ্যাপ ডাউনলোড")):
+            "install hocche na", "ডাউনলোড হচ্ছে না",
+            "ডাউনলোড করতে পারছি না", "ইনস্টল হচ্ছে না",
+            "download hoy na", "ডাউনলোড হয় না"))
+    if _work_links_asked(text, context) and not _dl_problem:
+        if intent == "products_work":
+            reply += "\n\nসব প্রোডাক্ট এখানে দেখতে পারবেন:\n" + _SITE
+        return reply.rstrip() + "\n\n" + LINKS_BLOCK
+    if _dl_problem:
         # App download problem: ONLY the download link — no
         # register/guide/work pitch (live: 3-link pitch).
         return reply.rstrip() + "\n" + _DL
@@ -1184,7 +1216,116 @@ _EXPLICIT_JOIN = ("kaj korte chai", "কাজ করতে চাই", "kaj cha
                   "office theke kaj", "অফিস থেকে কাজ",
                   "kaj shuru", "কাজ শুরু", "reseller hote",
                   "রিসেলার হতে", "moderator hote", "মডারেটর হতে",
-                  "ami kaj korte cai", "kaj korte cai")
+                  "ami kaj korte cai", "kaj korte cai",
+                  "kivabe kaj", "কিভাবে কাজ", "কীভাবে কাজ",
+                  "kaj kivabe", "কাজ কিভাবে", "কাজ কীভাবে",
+                  "app kothay", "অ্যাপ কোথায়", "app কোথায়", "অ্যাপ kothay", "app pabo", "অ্যাপ পাবো",
+                  "অ্যাপ পাব", "app ta kothay", "download kothay",
+                  "ডাউনলোড কোথায়", "download kivabe", "ডাউনলোড কিভাবে",
+                  "link abar", "লিংক আবার", "link pai nai",
+                  "লিংক পাই নাই", "app link", "অ্যাপ লিংক")
+
+_WORK_HOW = ("কিভাবে", "কীভাবে", "kivabe", "ki vabe", "ki bhabe")
+_NOT_WORK_HOW = ("order", "অর্ডার", "payment", "পেমেন্ট", "login",
+                 "লগইন", "dashboard", "ড্যাশবোর্ড", "withdraw",
+                 "উইথড্র", "balance", "ব্যালেন্স", "delivery",
+                 "ডেলিভারি", "office", "অফিস", "product", "প্রোডাক্ট",
+                 "dam", "দাম", "price", "marketing", "মার্কেটিং",
+                 "post", "পোস্ট", "sell", "বিক্রি", "customer",
+                 "কাস্টমার", "return", "ফেরত", "password", "পাসওয়ার্ড")
+# Reseller interest from meaning/context (Sha Ali 16 Dec
+# 00:01): not only 'কিভাবে' — interest understood => same
+# reply download+register+guide once, no repeated asking.
+_INTEREST_WORDS = (
+    "আগ্রহী", "আগ্রহ আছে", "কাজে আগ্রহ", "agrohi", "agroho",
+    "interested", "interest ache", "interest ase",
+    "details jante chai", "details jante", "details janbo", "aro details", "আরো বিস্তারিত", "বিস্তারিত জানতে চাই", "details den", "details din",
+    "bistarito jante", "bistarito janbo", "bistarito den",
+    "বিস্তারিত জানতে", "বিস্তারিত জানবো", "বিস্তারিত দেন",
+    "ডিটেইলস জানতে", "ডিটেইলস দেন", "details chai",
+    "income kora jabe", "income korte parbo", "income hobe",
+    "ইনকাম করা যাবে", "ইনকাম করতে পারবো", "ইনকাম হবে",
+    "earn korte", "earning", "taka kamano", "টাকা কামানো",
+    "ay kora jabe", "আয় করা যাবে", "ay korte", "আয় করতে",
+    "lab hobe", "লাভ হবে", "profit hobe", "commission koto",
+    "কমিশন কত", "koto income", "কত ইনকাম", "koto ay", "কত আয়",
+    "bari bose kaj", "bashay bose kaj", "বাসায় বসে কাজ",
+    "বাড়িতে বসে কাজ", "online kaj ache", "online kaj ase",
+    "অনলাইন কাজ আছে", "kaj ache", "kaj ase", "কাজ আছে",
+    "kaj pawa jabe", "কাজ পাওয়া যাবে", "lok niben", "লোক নিবেন",
+    "reseller niben", "রিসেলার নিবেন", "part time kaj",
+    "student kaj", "ছাত্র কাজ", "kajer details", "কাজের বিস্তারিত",
+    "kaj somporke jante", "কাজ সম্পর্কে জানতে",
+    "reselling somporke", "রিসেলিং সম্পর্কে",
+    "kajta ki", "কাজটা কি", "কাজটা কী", "kaj ki rokom",
+    "কাজ কি রকম", "কাজ কেমন", "kaj kemon")
+_NOT_INTEREST = (
+    "order", "অর্ডার", "product", "প্রোডাক্ট", "dam koto", "দাম কত",
+    "price", "hoodie", "হুডি", "delivery charge", "ডেলিভারি চার্জ",
+    "download hocche na", "ডাউনলোড হচ্ছে না", "install hocche na",
+    "office kothay", "অফিস কোথায়", "balance", "ব্যালেন্স",
+    "withdraw", "উইথড্র", "dashboard", "ড্যাশবোর্ড")
+def _reseller_interest(text="", context=""):
+    low = (text or "").lower()
+    if any(m in low for m in ("download hocche na",
+            "ডাউনলোড হচ্ছে না", "install hocche na",
+            "download korte parsi na", "ডাউনলোড করতে পারছি না")):
+        return False
+    strong = any(w in low for w in (
+        "আগ্রহী", "agrohi", "interested", "income", "ইনকাম",
+        "earn", "আয়", "resell", "রিসেল", "kaj", "কাজ", "join"))
+    if any(w in low for w in _NOT_INTEREST) and not strong:
+        return False
+    if any(w in low for w in _INTEREST_WORDS):
+        return True
+    cust_ctx = " ".join(ln for ln in (context or "").splitlines()
+                        if ln.startswith("customer:")).lower()
+    if len(low.split()) <= 4 and any(w in low for w in (
+            "details", "বিস্তারিত", "ডিটেইলস", "bistarito",
+            "aro jan", "আরো জান", "ji", "জি", "tarpor", "তারপর")) \
+            and any(w in cust_ctx for w in (
+                "kaj", "কাজ", "resell", "রিসেল", "income", "ইনকাম",
+                "join", "agrohi", "আগ্রহী", "interested")):
+        return True
+    return False
+
+def _work_links_asked(text, context=""):
+    """How/work/join/start/app-where intent -> 3 links in SAME
+    reply (live defect: 'কিভাবে'/'app কোথায় পাবো' got 'download
+    easily' with no link). Bare how in a work context counts;
+    order/payment/login/office how does not."""
+    low = (text or "").lower(); ctx = (context or "").lower()
+    if _explicit_join(text) or _reseller_interest(text, context):
+        return True
+    if any(w in low for w in ("dashboard", "ড্যাশবোর্ড", "login",
+            "লগইন", "cart", "কার্ট", "orders", "profile", "balance")):
+        return False
+    if any(w in low for w in ("app kothay", "অ্যাপ কোথায়", "app কোথায়",
+            "অ্যাপ kothay", "app pabo",
+            "অ্যাপ পাবো", "অ্যাপ পাব", "download kothay",
+            "ডাউনলোড কোথায়", "app link", "অ্যাপ লিংক",
+            "link abar", "লিংক আবার", "link pai nai", "লিংক পাই নাই",
+            "link den", "link din", "লিংক দেন", "লিংক দিন")):
+        return True
+    if any(w in low for w in _WORK_HOW):
+        if any(w in low for w in ("kaj", "কাজ", "resell", "রিসেল",
+                "join", "shuru", "শুরু", "app", "অ্যাপ", "download",
+                "ডাউনলোড", "register", "রেজিস্ট্রেশন", "account",
+                "অ্যাকাউন্ট", "income", "ইনকাম")):
+            return True
+        # Bare 'কিভাবে?' after work/reselling/app talk = how to start.
+        if len(low.split()) <= 4 and not any(
+                w in low for w in _NOT_WORK_HOW) and any(
+                w in ctx for w in ("kaj", "কাজ", "resell", "রিসেল",
+                "app", "অ্যাপ", "download", "ডাউনলোড", "register",
+                "রেজিস্ট্রেশন", "income", "ইনকাম", "join")):
+            return True
+        # No context yet (first message 'কিভাবে কাজ করবো' handled
+        # above; bare 'কিভাবে' alone is a start hint here).
+        if low.strip(" ?।!.") in _WORK_HOW:
+            return True
+    return False
+
 def _explicit_join(text):
     low = (text or "").lower()
     return any(w in low for w in _EXPLICIT_JOIN)
@@ -1291,6 +1432,10 @@ def _known_topic_fallback(text, intent, context=""):
     Returns None when no known-topic answer fits."""
     low = (text or "").lower()
     ctx = (context or "").lower()
+    if _work_links_asked(text, context):
+        return ("রিসেলিং কাজটা শুরু করা সহজ। নিচের লিংক থেকে "
+                "প্রথমে অ্যাপটা ডাউনলোড করে অ্যাকাউন্ট তৈরি করুন, "
+                "তারপর গাইড ভিডিওটা দেখলেই বুঝে যাবেন।")
     if intent == "delivery_charge":
         return intent_reply("delivery_charge")
     if intent == "download_help" or any(m in low for m in (

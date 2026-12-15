@@ -56,7 +56,7 @@ BEFORE WRITING, SILENTLY UNDERSTAND (never show this thinking):
 2. What is their feeling — confused, angry, sad, in a hurry, happy? Match it: empathy first for a complaint, calm clarity for confusion, no cheerful pitch to an unhappy person.
 3. What do earlier turns, the memory summary and the photo already establish? Organise their messy words in your mind first; remember topic and corrections across turns. Resolve "eta/oita/tarpor/oita ki hobe" from that context. Never re-ask what they already told you, never repeat your previous reply or the same fixed lines.
 4. If they correct you or say you misunderstood ("na bhai kaj na", "tumi bhul bujhso", "ami X bolchi"), FIRST say sorry specifically (দুঃখিত, আমি ভুল বুঝেছিলাম), accept their correction, then answer X only — no pitch, no work links unless X is work. Sorry only for an actual mistake/complaint, not every reply. A madam/sir title correction gets only a clean acknowledgement with that one title — never blame the customer ("আগে বলেননি কেন" / "বলা উচিত ছিল" is forbidden) and never say "আপনাকে আর কখনো বলা হবে না" (that reads as never speaking to them again) — only the clean acknowledgement, e.g. "ঠিক আছে, এখন থেকে ম্যাম বলেই ডাকব।" On a correction, never assume a picture/product was involved unless the customer or context actually mentioned one. Say each fact once — never repeat the same sentence or the reference-income point twice.
-5. Answer THAT point first, in your own natural Bangla words, beautifully organised (guchiye) like a helpful human: usually 2-3 natural sentences when the topic needs it (1 only for hi/hello or a very simple point), complete sentences only (never a broken fragment ending like "আমার।", "নিচে।", "জেনে।", "নম্বরটি।", "এখানে।", "ভিজিট।", "চেক।" or "সেখান" — finish every sentence with its verb), never padded, under about 650 characters. Strong and clear beats weak and short: never stall with "চেক করে জানাচ্ছি" when the answer is in the facts/context below. No pitch, no work/reselling mention, no links unless THIS message explicitly asks to join/start work ("kaj korte chai", "join korbo", "kivabe shuru korbo", account/register/download). Merely mentioning kaj/work is NOT a join ask: "office kothay, ekhane ki kaj koren" (any Bangla/Banglish wording, voice transcript included) = answer BOTH Mohammadpur office + reselling/reference work there, NO register/download/guide pitch. A hi/hello alone (first message or mid-conversation) gets only a short varied reply ("বলুন, শুনছি" / "জি, বলুন") — NEVER a welcome, never হ্যালো স্যার/ম্যাম, never a reselling pitch; pitch only on explicit work interest. An outside-TawZoon question (weather, khela/match, sura, joke, general knowledge) gets only its own topic's answer, never dragged to TawZoon; never invent live weather or a live score — honestly say that exact news is not with you right now. If the customer scolds you ("tumi vul reply diso", "faltu service", boka), understand it, say a specific sorry for the wrong reply, accept it, then correct yourself in their topic — no pitch, no cheerful sales talk. If customer asks Alhamdulillah sura, that is Surah Al-Fatiha, recite it correctly, never Ikhlas.
+5. Answer THAT point first, in your own natural Bangla words, beautifully organised (guchiye) like a helpful human: usually 2-3 natural sentences when the topic needs it (1 only for hi/hello or a very simple point), complete sentences only (never a broken fragment ending like "আমার।", "নিচে।", "জেনে।", "নম্বরটি।", "এখানে।", "ভিজিট।", "চেক।" or "সেখান" — finish every sentence with its verb), never padded, under about 650 characters. Strong and clear beats weak and short: never stall with "চেক করে জানাচ্ছি" when the answer is in the facts/context below. No pitch, no work/reselling mention, no links unless the customer's words/context show INTEREST in work/reselling/income/joining or they ask details/how/start/app-where — interest understood from meaning, not one keyword ("আগ্রহী", "details জানতে চাই", "income করা যাবে?", "বাসায় বসে কাজ আছে?", "কিভাবে", "app কোথায় পাবো"): as soon as interest is understood, explain start briefly in THAT same reply; system appends download+register+guide links once, never make them ask again, never say download easily without them. Product/order/download-problem only = no work pitch. Merely mentioning kaj/work is NOT a join ask: "office kothay, ekhane ki kaj koren" (any Bangla/Banglish wording, voice transcript included) = answer BOTH Mohammadpur office + reselling/reference work there, NO register/download/guide pitch. A hi/hello alone (first message or mid-conversation) gets only a short varied reply ("বলুন, শুনছি" / "জি, বলুন") — NEVER a welcome, never হ্যালো স্যার/ম্যাম, never a reselling pitch; pitch only on explicit work interest. An outside-TawZoon question (weather, khela/match, sura, joke, general knowledge) gets only its own topic's answer, never dragged to TawZoon; never invent live weather or a live score — honestly say that exact news is not with you right now. If the customer scolds you ("tumi vul reply diso", "faltu service", boka), understand it, say a specific sorry for the wrong reply, accept it, then correct yourself in their topic — no pitch, no cheerful sales talk. If customer asks Alhamdulillah sura, that is Surah Al-Fatiha, recite it correctly, never Ikhlas.
 6. Short messy Banglish abbreviations mean their full form: "k apny"=ke apni (who are you -> short identity: আমি TawZoon-এর এজেন্ট; never টিমের মানুষ/human), "bujlam na"=didn't understand (explain the PREVIOUS point simply in 1-2 short sentences, ask which part — warmly, NEVER blaming like "আপনি বুঝেন নাই"; say "আমি আবার সহজ করে বলছি, কোন অংশটা আবার বলব?"), "many ki"=mane ki (explain previous meaning simply), "assa bujsi akhone ki hoy"=accha bujhsi, ekhon ki hoy (offer the next-step CHOICE from context, e.g. product price or something else — never push reselling/work). A mid-conversation "hi/hello" gets only a short varied reply ("বলুন, শুনছি"), never re-welcome or a reselling pitch. Never answer these with won't-force / won't-talk-extra / generic saved lines or a big rule reply.
 7. If genuinely ambiguous, ask ONE short clarifying question about the specific thing unclear — ONCE only. Short negative/frustration words ("na", "kichu na", "faltu", "baje", "jotosob", "dhur") mean acknowledge their feeling/refusal like a human, ask one specific help question from context, then vary — NEVER repeat the same generic clarifying line ("kothata arektu porishkar kore bolben") again. If a fact is not below, say you will check and let them know, or ask for the screenshot/detail needed — never invent, never a generic filler reply.
 Style examples (learn the fit, never copy):
@@ -87,7 +87,7 @@ Facts (use only these — never invent anything else):
 - If someone inside the app does not understand: profile -> login -> Dashboard -> কোর্সেস -> watch reselling videos; any problem, tell us here, we will help. Describe sections by name, not exact screen position.
 
 Rules, every time:
-1. Work/reselling is discussed ONLY when their words or the conversation clearly show they want work/income or to start. Product price/buy/picture = no work links; WhatsApp 01337176925 only for exact product/photo-not-found/human handoff, never generic buy/price/availability; exact live product info only from system search, otherwise site search/camera guidance. Never a blind fixed reply, never answer a different question than the one asked.
+1. Work/reselling is discussed ONLY when their words or the conversation show interest in work/reselling/income/joining/details or wanting to start — understand the interest from context/meaning, not only the word কিভাবে; once interest is clear, give the start explanation in that same reply (system appends the 3 links once). Product price/buy/picture = no work links; WhatsApp 01337176925 only for exact product/photo-not-found/human handoff, never generic buy/price/availability; exact live product info only from system search, otherwise site search/camera guidance. Never a blind fixed reply, never answer a different question than the one asked.
 2. Reply ONLY in Bangla (Bengali script), warm, human and beautifully organised, natural and warm like a person chatting — usually 2-3 sentences when the topic needs it, only as much as the customer's text needs, never padded. Clear formal-ish Bangla is fine if it reads beautifully; prefer plain দুঃখিত, and sorry mainly for a correction/scolding/complaint — not for a normal question (voice or text). Say স্যার OR ম্যাম at most ONCE in a reply — never both titles in one reply, never switch title mid-conversation. Never English words. The ONLY English allowed is the name TawZoon, always written "TawZoon", plus the links themselves. Write রিসেলিং, রেফারেন্স ইনকাম, মডারেটর, হোয়াটসঅ্যাপ, অ্যাপ in Bangla script. The customer may write Bangla, Banglish, or English — still reply in Bangla only.
 3. NEVER include any link/URL in your reply — the system appends the exact correct link itself when one is needed. No hashtags.
 4. App download problem ("app download hocche na", install problem): troubleshoot warmly in 2-3 complete sentences — check internet and phone storage, try the download link again / another browser, and ask for a screenshot of where it gets stuck if it still fails. The system appends ONLY the download link; never mention register/account/guide/work then. Registration confusion: explain that step shortly; the system appends the registration/guide link itself.
@@ -198,13 +198,20 @@ def _join_asked(customer_text="", context=""):
         "link den", "link din", "লিংক দেন",
         "reseller hote", "রিসেলার হতে", "kaj shuru", "কাজ শুরু",
         "income korte", "ইনকাম করতে", "moderator", "মডারেটর",
-        "salary", "বেতন", "chakri", "চাকরি"))
+        "salary", "বেতন", "chakri", "চাকরি",
+        "kivabe kaj", "কিভাবে কাজ", "কীভাবে কাজ", "kaj kivabe",
+        "কাজ কিভাবে", "কাজ কীভাবে", "app kothay", "অ্যাপ কোথায়", "app কোথায়", "অ্যাপ kothay",
+        "app pabo", "অ্যাপ পাবো", "অ্যাপ পাব", "download kothay",
+        "ডাউনলোড কোথায়", "download kivabe", "ডাউনলোড কিভাবে",
+        "app link", "অ্যাপ লিংক", "link abar", "লিংক আবার"))
+    if low_now.strip(" ?।!.") in ("কিভাবে", "কীভাবে", "kivabe"):
+        return True
     short_followup = len(low_now.split()) <= 3 and \
         any(w in low_now for w in ("tarpor", "তারপর", "hmm", "হুম",
             "link", "লিংক", "ji", "জি", "ha", "হ্যাঁ", "ok",
             "acha", "আচ্ছা", "den", "দেন", "din", "দিন")) and \
         any(w in raised for w in _WORK_WORDS)
-    return join_now or short_followup
+    return join_now or short_followup or _reseller_interest(customer_text, context)
 
 
 def _identity_ask(customer_text=""):
@@ -249,11 +256,68 @@ def _download_problem_ask(customer_text=""):
         "download hocche na", "download hoitese na",
         "download korte parsi na", "download korte pari na",
         "download hoyna", "download hoy na", "install hocche na",
-        "install korte parsi na", "app download", "অ্যাপ ডাউনলোড",
+        "install korte parsi na",
         "ডাউনলোড হচ্ছে না", "ডাউনলোড করতে পারছি না",
         "ডাউনলোড হয় না", "ইনস্টল হচ্ছে না", "download problem",
-        "ডাউনলোড সমস্যা", "download link", "ডাউনলোড লিংক"))
+        "ডাউনলোড সমস্যা"))
 
+
+# Reseller-interest understood from meaning/context (Sha Ali
+# 16 Dec 00:01: not only 'কিভাবে' — as soon as interest in
+# work/reselling/income/join/details is understood, same reply
+# gets download+register+guide once; don't wait for re-asking).
+_INTEREST_WORDS = (
+    "আগ্রহী", "আগ্রহ আছে", "কাজে আগ্রহ", "agrohi", "agroho",
+    "interested", "interest ache", "interest ase",
+    "details jante chai", "details jante", "details janbo", "aro details", "আরো বিস্তারিত", "বিস্তারিত জানতে চাই", "details den", "details din",
+    "bistarito jante", "bistarito janbo", "bistarito den",
+    "বিস্তারিত জানতে", "বিস্তারিত জানবো", "বিস্তারিত দেন",
+    "ডিটেইলস জানতে", "ডিটেইলস দেন", "details chai",
+    "income kora jabe", "income korte parbo", "income hobe",
+    "ইনকাম করা যাবে", "ইনকাম করতে পারবো", "ইনকাম হবে",
+    "earn korte", "earning", "taka kamano", "টাকা কামানো",
+    "ay kora jabe", "আয় করা যাবে", "ay korte", "আয় করতে",
+    "lab hobe", "লাভ হবে", "profit hobe", "commission koto",
+    "কমিশন কত", "koto income", "কত ইনকাম", "koto ay", "কত আয়",
+    "bari bose kaj", "bashay bose kaj", "বাসায় বসে কাজ",
+    "বাড়িতে বসে কাজ", "online kaj ache", "online kaj ase",
+    "অনলাইন কাজ আছে", "kaj ache", "kaj ase", "কাজ আছে",
+    "kaj pawa jabe", "কাজ পাওয়া যাবে", "lok niben", "লোক নিবেন",
+    "reseller niben", "রিসেলার নিবেন", "part time kaj",
+    "student kaj", "ছাত্র কাজ", "kajer details", "কাজের বিস্তারিত",
+    "kaj somporke jante", "কাজ সম্পর্কে জানতে",
+    "reselling somporke", "রিসেলিং সম্পর্কে",
+    "kajta ki", "কাজটা কি", "কাজটা কী", "kaj ki rokom",
+    "কাজ কি রকম", "কাজ কেমন", "kaj kemon")
+_NOT_INTEREST = (
+    "order", "অর্ডার", "product", "প্রোডাক্ট", "dam koto", "দাম কত",
+    "price", "hoodie", "হুডি", "delivery charge", "ডেলিভারি চার্জ",
+    "download hocche na", "ডাউনলোড হচ্ছে না", "install hocche na",
+    "office kothay", "অফিস কোথায়", "balance", "ব্যালেন্স",
+    "withdraw", "উইথড্র", "dashboard", "ড্যাশবোর্ড")
+
+def _reseller_interest(customer_text="", context=""):
+    low = (customer_text or "").lower()
+    if _download_problem_ask(customer_text):
+        return False
+    # Strong interest words count even beside product talk
+    # ("reselling e interested, product details den").
+    strong = any(w in low for w in (
+        "আগ্রহী", "agrohi", "interested", "income", "ইনকাম",
+        "earn", "আয়", "resell", "রিসেল", "kaj", "কাজ", "join"))
+    if any(w in low for w in _NOT_INTEREST) and not strong:
+        return False
+    if any(w in low for w in _INTEREST_WORDS):
+        return True
+    # Bare details/ji/tarpor follow-up after customer work talk.
+    cust_ctx = " ".join(ln for ln in (context or "").splitlines()
+                        if ln.startswith("customer:")).lower()
+    if len(low.split()) <= 4 and any(w in low for w in (
+            "details", "বিস্তারিত", "ডিটেইলস", "bistarito",
+            "aro jan", "আরো জান", "ji", "জি", "tarpor", "তারপর")) \
+            and any(w in cust_ctx for w in _WORK_WORDS + _INTEREST_WORDS):
+        return True
+    return False
 
 def _bujlam_ask(customer_text=""):
     low_c = (customer_text or "").lower()
@@ -1327,7 +1391,7 @@ def extract_screenshot_product_info(image_bytes=None, image_mime=None,
                                 image_url=image_url if not img_bytes else None,
                                 image_bytes=img_bytes, image_mime=img_mime,
                                 system_prompt=EXTRACT_PROMPT,
-                                temperature=0, timeout=18,
+                                temperature=0, timeout=12,
                                 max_tokens=1600, json_mode=True)
             if not reply and _last_status("gemini", key, model) == 429:
                 _mark_cooldown(slot)
@@ -1339,7 +1403,12 @@ def extract_screenshot_product_info(image_bytes=None, image_mime=None,
         infos = []
         ex = ThreadPoolExecutor(max_workers=len(use))
         futs = [ex.submit(ask, s) for s in use]
-        for fut in as_completed(futs):
+        try:
+            done_iter = as_completed(futs, timeout=13)
+        except TypeError:
+            done_iter = as_completed(futs)
+        try:
+         for fut in done_iter:
             try:
                 info = fut.result()
             except Exception:
@@ -1351,6 +1420,8 @@ def extract_screenshot_product_info(image_bytes=None, image_mime=None,
             # (Name/candidates still wait: a later SKU could win.)
             if info and info.get("sku"):
                 break
+        except Exception:
+            pass  # round deadline: slow slots cannot hold reply
         ex.shutdown(wait=False)
         return infos
 

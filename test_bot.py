@@ -530,5 +530,51 @@ r=send(payload("hello","9907"))
 check("hello no salam",r and "সালাম" not in r[0][1],r)
 
 
+# --- how/work/app-where must give 3 links same reply (live defect) ---
+bot.get_ai_reply=lambda *a,**k:("রিসেলিং কাজটি শুরু করা খুব সহজ স্যার, প্রথমে অ্যাপটি ডাউনলোড করুন।","mock")
+for _i,_q in enumerate(["কিভাবে","app কোথায় পাবো?","কাজ কিভাবে করবো","কিভাবে কাজ করবো","app pabo kothay","link abar den"]):
+    r=send(payload(_q,f"991{_i}"))
+    check(f"how/work 3 links {_q}",r and r[0][1].count("https://tawzoon.ai.studio/download")==1 and r[0][1].count("https://tawzoon.ai.studio/register")==1 and r[0][1].count("https://youtube.com/shorts/In_FoAMyM7Q?feature=share")==1,r)
+# AI down fallback also links
+bot.get_ai_reply=lambda *a,**k:(None,None)
+r=send(payload("কিভাবে","9920"))
+check("how AI-down 3 links",r and "tawzoon.ai.studio/download" in r[0][1] and "tawzoon.ai.studio/register" in r[0][1] and "youtube.com/shorts" in r[0][1],r)
+# order how / download problem must NOT get 3-link pitch
+r=send(payload("order kivabe korbo","9921"))
+check("order how no work links",r and "youtube.com/shorts" not in r[0][1],r)
+bot.get_ai_reply=lambda *a,**k:("ইন্টারনেট আর স্টোরেজ চেক করে আবার চেষ্টা করুন।","mock")
+r=send(payload("app download hocche na","9922"))
+check("download problem DL only",r and "tawzoon.ai.studio/download" in r[0][1] and "tawzoon.ai.studio/register" not in r[0][1],r)
+check("join asked how",ai._join_asked("কিভাবে") and ai._join_asked("app কোথায় পাবো") and ai._join_asked("কাজ কিভাবে করবো"),"")
+# picture speed: slow OCR + visual parallel (visual starts before OCR ends)
+import threading as _th
+_order=[]
+def _slow_ocr(**k):
+    _order.append("ocr-start"); time.sleep(3); _order.append("ocr-end")
+    return {"kind":"product","sku":"","name":"","ambiguous":False,"candidates":[]}
+def _fast_visual(b,m):
+    _order.append("visual"); return ("found",prod,[])
+bot.extract_screenshot_product_info=_slow_ocr; bot.visual_search_live=_fast_visual
+bot.RECENT_PRODUCT_REPLIES.clear(); bot.RECENT_TRIGGERS.clear()
+_t0=time.time(); r=send(payload(None,"9923",image=True)); _dt=time.time()-_t0
+check("slow OCR visual parallel exact",r and "SKU-32633" in r[0][1] and _order.index("visual")<_order.index("ocr-end"),(_order,r))
+check("visual timeout capped",__import__("inspect").getsource(product_search._visual_once).count("timeout=25")==1,"")
+
+
+
+# --- reseller interest understood -> 3 links same reply (16 Dec) ---
+bot.get_ai_reply=lambda *a,**k:("রিসেলিং করে আয় করতে পারবেন, নিচের লিংক থেকে শুরু করুন।","mock")
+for _i,_q in enumerate(["আমি কাজ করতে আগ্রহী","ami interested, details jante chai","income kora jabe ki?","বিস্তারিত জানতে চাই, কাজ সম্পর্কে","bashay bose kaj ache?","কত ইনকাম হবে?","online kaj ase naki","details den kajer"]):
+    r=send(payload(_q,f"993{_i}"))
+    check(f"interest 3 links {_q}",r and r[0][1].count("https://tawzoon.ai.studio/download")==1 and r[0][1].count("https://tawzoon.ai.studio/register")==1 and r[0][1].count("https://youtube.com/shorts/In_FoAMyM7Q?feature=share")==1,r)
+check("interest ai join",ai._join_asked("ami interested") and ai._join_asked("income kora jabe") and ai._join_asked("বিস্তারিত জানতে চাই কাজ সম্পর্কে"),"")
+# no interest: product/order/download problem -> no work pitch links
+bot.get_ai_reply=lambda *a,**k:("কোন প্রোডাক্টটা নিতে চান, ছবি বা কোড পাঠাবেন?","mock")
+r=send(payload("hoodie tar dam koto, details den","9940"))
+check("product details no work links",r and "youtube.com/shorts" not in r[0][1] and "tawzoon.ai.studio/register" not in r[0][1],r)
+r=send(payload("order details den","9941"))
+check("order details no work links",r and "youtube.com/shorts" not in r[0][1],r)
+check("no interest ai",not ai._join_asked("hoodie dam koto") and not ai._join_asked("order details den"),"")
+
 print(f"\n{total[0]} checks, {len(fails)} failures")
 sys.exit(1 if fails else 0)

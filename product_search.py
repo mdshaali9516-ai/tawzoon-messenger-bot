@@ -241,7 +241,7 @@ def _is_normalised(product):
         and "stock_status" in product
 
 
-def _get_json(url, timeout=15):
+def _get_json(url, timeout=8):
     """Return (status_code, json_or_None). Short cache for repeats."""
     now = time.time()
     cached = _CACHE.get(url)
@@ -382,7 +382,7 @@ def _visual_once(image_bytes, mime):
     data_uri = "data:%s;base64,%s" % (mime, base64.b64encode(image_bytes).decode())
     try:
         response = requests.post(
-            VISUAL_SEARCH_API, timeout=55,
+            VISUAL_SEARCH_API, timeout=25,
             headers={"Content-Type": "application/json",
                      "User-Agent": "TawZoon-Bot/1.0"},
             json={"imageBase64": data_uri, "mimeType": mime})
@@ -530,7 +530,7 @@ def _candidate_image_feature(url):
         import io
         from PIL import Image
         full = url if url.startswith("http") else TAWZOON_SITE.rstrip("/") + url
-        r = requests.get(full, timeout=12,
+        r = requests.get(full, timeout=6,
                          headers={"User-Agent": "TawZoon-Bot/1.0"})
         if r.status_code == 200 and r.content:
             feat = _feature(Image.open(io.BytesIO(r.content)).convert("RGB"))
@@ -613,7 +613,7 @@ def _verify_by_catalog_images(im, candidates, priority_skus=()):
             jobs.append((p, url))
     jobs = jobs[:270]
     from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=24) as ex:
+    with ThreadPoolExecutor(max_workers=32) as ex:
         feats = list(ex.map(lambda j: _candidate_image_feature(j[1]), jobs))
     best = {}
     _sim_memo = {}
@@ -728,10 +728,13 @@ def visual_search_live(image_bytes, image_mime="image/jpeg"):
             for word in re.findall(r"[a-z]{4,}", str(kw).lower()):
                 if word not in kw_terms:
                     kw_terms.append(word)
-        scan = kw_terms + [t for t in ("hoodie", "jacket", "shirt",
-                                       "pant", "panjabi", "shoes",
-                                       "saree", "watch", "bag")
-                           if t not in kw_terms]
+        # Late-picture fix: generic 6-category scan only when
+        # visual API returned no keywords/matches (brown/grid).
+        # With keywords, scan those terms only — absent product
+        # no longer waits through every category.
+        scan = kw_terms if (kw_terms or visual_best) else \
+            [t for t in ("hoodie", "jacket", "shirt", "pant",
+                         "panjabi", "shoes")]
         for term in scan[:6]:
             try:
                 candidates = _catalog_candidates([term], [])
@@ -747,8 +750,12 @@ def visual_search_live(image_bytes, image_mime="image/jpeg"):
                 return detail
         return None
 
+    import time as _time
+    _deadline = _time.time() + 45
     empty_ok = 0
     for variant in variants:
+        if results and _time.time() > _deadline:
+            break
         absorb(_visual_once(variant[0], variant[1]))
         detail = verified_claim()
         if detail:

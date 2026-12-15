@@ -327,8 +327,9 @@ def _handle_locked(sender,message,claimed_state=None):
         reply="ছবিটা এখনো পাই নাই স্যার। প্রোডাক্টের ছবিটা আবার পাঠাবেন? ছবি পেলেই নাম, কোড আর দাম জানিয়ে দিচ্ছি।"
         send_message(sender,add_respect(reply,name)); return
     try:
+        _ctx=_context_text(sender)
         _remember(sender,"customer",text or "[product photo]")
-        reply=build_reply(text,has_image=is_image,image_bytes=image_bytes,image_mime=image_mime,image_url=image_url or recent_image_url,context=_context_text(sender))
+        reply=build_reply(text,has_image=is_image,image_bytes=image_bytes,image_mime=image_mime,image_url=image_url or recent_image_url,context=_ctx)
     except Exception:
         # Claimer must always send the one reply; other handlers
         # have already suppressed themselves for this picture.
@@ -340,24 +341,7 @@ def _handle_locked(sender,message,claimed_state=None):
         LINKS_SENT.add(sender)
     if "tawzoon.ai.studio/download" in reply: LINKS_SENT.add(sender)
     low=text.lower()
-    if is_image and "?product=SKU-" in reply:
-        pass  # exact product reply wins over caption keyword rules
-    elif "অনুমোদন" in text or "ভেরিফাই" in text or "approve" in low:
-        reply="ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ। ধন্যবাদ স্যার, অ্যাকাউন্ট খোলার জন্য। আপনি একটু অপেক্ষা করুন, খুব শীঘ্রই আপনার অ্যাকাউন্টটি অনুমোদন করে দেওয়া হবে ইনশাআল্লাহ।\n\nআপাতত এই চ্যানেলে যোগ দিন, সব ধরনের আপডেট পেয়ে যাবেন:\nhttps://whatsapp.com/channel/0029Vb9dGzLFSAtAPMl13C2C"
-    elif "office" in low or "অফিস" in text:
-        reply="স্যার, আমাদের অফিস মোহাম্মদপুর, ঢাকা, বাংলাদেশ।"
-    elif "pai nai" in low or "পাই নাই" in text:
-        reply="দুঃখিত, আবার পাঠিয়ে দিচ্ছি।\n\n"+LINKS_BLOCK
-    elif "malik" in low or "মালিক কে" in text or "founder" in low:
-        reply="TawZoon অ্যাপের মালিক শা আলী।"
-    elif "customer" in low or "কাস্টমার" in text or "তথ্য" in text:
-        reply="কাস্টমারের কাছ থেকে এই তথ্যগুলো নিন:\n\nনাম:\nমোবাইল নাম্বার:\nজেলা:\nথানা/উপজেলা:\nগ্রাম/এলাকা:\nবাসা/হোল্ডিং:\nপ্রোডাক্টের নাম:\nপরিমাণ:"
-    elif "order kivabe" in low or "অর্ডার কিভাবে" in text or "kivabe order" in low or "কিভাবে অর্ডার" in text or low.strip() in ("order","অর্ডার"):
-        reply=intent_reply("order_help")
-    elif "moderator" in low or "মডারেটর" in text:
-        reply="আপাতত মডারেটর লাগতেছে না, তবে লাগলে অবশ্যই আপনাকে জানাবো। এখন রিসেলার হিসেবে কাজ করতে চাইলে এই ফর্মগুলো পূরণ করুন।\n\n"+LINKS_BLOCK
-    elif "assalamu" in low or "salam" in low or "আসসালামু" in text or "সালাম" in text:
-        reply="ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ। কেমন আছেন? TawZoon নিয়ে কি জানতে চান?"
+    reply=_apply_overrides(text,reply,_ctx)
     # Messenger difference: product buyer gets WhatsApp number
     _product_picture = ("?product=SKU-" in reply or reply.strip() in
         (PRODUCT_FALLBACK.strip(),EXACT_NOT_FOUND_REPLY.strip(),INVALID_SKU_REPLY.strip()))
@@ -421,7 +405,7 @@ def add_respect(reply, name):
     parts = reply.split("\n\nপ্রথমে অ্যাপটা")
     body = parts[0].strip()
     sents = re.split(r"(?<=[।!?])\s+", body)
-    body = " ".join(sents[:2]).strip()
+    body = " ".join(sents[:3]).strip()
     reply = body + (("\n\nপ্রথমে অ্যাপটা" + parts[1]) if len(parts) > 1 else "")
     if url_lines and "প্রথমে অ্যাপটা" not in reply:
         reply = reply.rstrip() + "\n" + "\n".join(url_lines)
@@ -647,13 +631,126 @@ def find_product_reply(text, has_image=False, image_bytes=None,
     return None
 
 
-_DETERMINISTIC_INTENTS = _PROTECTED_INTENTS | {
-    "human_handoff", "kaj_reseller", "registration_help",
-    "download_help", "moderator", "salary", "reference", "team",
-    "money", "marketing", "app_help", "emergency", "who_are_you",
-    "thanks", "greeting", "product_buy", "product_price",
-    "screenshot",
+
+# --- Reply-quality routing (15 Dec, Sha Ali: bot must attentively
+# understand voice/text + context, then reply to exactly that) ---
+# Only unambiguous trained replies stay deterministic. Everything
+# else goes to the AI first (full context, silent intent/emotion
+# reasoning in ai.py) with the deterministic reply as fallback, and
+# the exact correct link(s) appended by code — never by the AI.
+# Product search/price/link above is untouched.
+from faq import (REGISTER_LINK as _REG, DOWNLOAD_LINK as _DL,
+                 GUIDE_LINK as _GUIDE, TAWZOON_SITE as _SITE,
+                 LOGIN_LINK as _LOGIN, DASHBOARD_LINK as _DASH,
+                 ORDERS_LINK as _ORDERS, CART_LINK as _CART)
+_INTENT_LINKS = {
+    "registration_help": [_REG, _GUIDE], "download_help": [_DL],
+    "app_help": [_GUIDE], "marketing": [_DASH],
+    "dashboard_help": [_DASH], "balance_income": [_DASH],
+    "withdraw": [_DASH], "courses_help": [_DASH],
+    "campaign_video": [_DASH], "notifications_help": [_DASH],
+    "profile_account": [_DASH], "create_website": [_DASH],
+    "referral_help": [_DASH], "income_history": [_DASH],
+    "support_help": [_DASH], "orders_tracking": [_ORDERS],
+    "cart_checkout": [_CART], "login_help": [_LOGIN],
+    "products_list": [_SITE], "all_products": [_SITE],
+    "categories_help": [_SITE], "favorites_help": [_SITE],
+    "home_shop": [_SITE],
 }
+_WORK_LINK_INTENTS = {"kaj_reseller", "moderator", "salary", "money",
+                      "team", "reference", "products_work"}
+_DETERMINISTIC_INTENTS = {"human_handoff", "order_help", "emergency"}
+_PURE_PHRASES = {
+    "greeting": ("assalamu alaikum", "assalamualaikum", "আসসালামু আলাইকুম",
+                 "salam", "সালাম", "hello", "হ্যালো", "hi", "হাই", "hey"),
+    "thanks": ("thank you", "thanks", "ধন্যবাদ", "dhonnobad",
+               "শুকরিয়া", "shukriya", "onek dhonnobad", "অনেক ধন্যবাদ"),
+    "smalltalk": ("কেমন আছেন", "kemon achen", "kemon asen", "kamon asen",
+                  "kamon achen", "কেমন আছো", "kemon acho", "how are you",
+                  "how r you", "কি খবর", "ki khobor", "ভালো আছেন",
+                  "bhalo achen", "শুভ সকাল", "শুভ রাত্রি", "good morning",
+                  "good night", "আল্লাহ হাফেজ", "allah hafez", "bye",
+                  "বিদায়", "আপনার নাম কি", "apnar nam ki", "কে আপনি",
+                  "ke apni", "কি করেন", "ki koren"),
+}
+_ACK_ONLY = {"ok", "okay", "hmm", "acha", "আচ্ছা", "ঠিক আছে", "thik ache",
+             "হুম", "👍"}
+
+
+def _is_pure(text, phrases):
+    """True when the message is ONLY those phrases (a greeting
+    plus a real question is not pure and must reach the AI)."""
+    rest = " " + re.sub(r"[^\w\u0980-\u09ff ]", " ",
+                        (text or "").lower()) + " "
+    for p in sorted(phrases, key=len, reverse=True):
+        rest = rest.replace(" " + p + " ", " ")
+    return not rest.strip()
+
+
+def _with_links(reply, intent):
+    if intent in _WORK_LINK_INTENTS:
+        if LINKS_BLOCK in reply:
+            return reply
+        reply = re.sub(r"https?://\S+", "", reply)
+        reply = re.sub(r"\n*প্রথমে অ্যাপ.*", "", reply, flags=re.S).strip()
+        if intent == "products_work":
+            reply += "\n\nসব প্রোডাক্ট এখানে দেখতে পারবেন:\n" + _SITE
+        return reply + "\n\n" + LINKS_BLOCK
+    for link in _INTENT_LINKS.get(intent, []):
+        if link not in reply:
+            reply = reply.rstrip() + "\n" + link
+    return reply
+
+
+def _apply_overrides(text, reply, context=""):
+    """Narrow trained overrides. Each fires only when the customer
+    actually asked that thing — a keyword inside a longer question
+    must never replace the answer to their real question. Exact
+    product replies always win."""
+    if "?product=SKU-" in reply or reply.strip() in (
+            EXACT_NOT_FOUND_REPLY.strip(), INVALID_SKU_REPLY.strip()):
+        return reply
+    low = (text or "").lower()
+    salam = any(w in low for w in ("assalamu", "salam")) or \
+        "আসসালামু" in text or "সালাম" in text
+    if any(w in low for w in ("অনুমোদন", "ভেরিফাই", "approve")) and any(
+            w in low for w in ("kobe", "কবে", "hobe", "হবে", "korun",
+                               "করুন", "kore den", "করে দেন", "chai",
+                               "চাই", "?", "account", "অ্যাকাউন্ট")):
+        reply = """ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ। ধন্যবাদ স্যার, অ্যাকাউন্ট খোলার জন্য। আপনি একটু অপেক্ষা করুন, খুব শীঘ্রই আপনার অ্যাকাউন্টটি অনুমোদন করে দেওয়া হবে ইনশাআল্লাহ।
+
+আপাতত এই চ্যানেলে যোগ দিন, সব ধরনের আপডেট পেয়ে যাবেন:
+https://whatsapp.com/channel/0029Vb9dGzLFSAtAPMl13C2C"""
+        return reply
+    if ("office" in low or "অফিস" in text) and any(
+            w in low for w in ("kothay", "কোথায়", "address", "ঠিকানা",
+                               "ache", "আছে", "location", "লোকেশন")):
+        reply = "আমাদের অফিস মোহাম্মদপুর, ঢাকা, বাংলাদেশ।"
+    elif ("pai nai" in low or "পাই নাই" in text) and (
+            _is_pure(text, ("pai nai", "পাই নাই", "link", "লিংক"))
+            or "link" in low or "লিংক" in text
+            or "download" in context or "register" in context):
+        reply = "দুঃখিত, আবার পাঠিয়ে দিচ্ছি।\n\n" + LINKS_BLOCK
+    elif any(w in low for w in ("malik ke", "মালিক কে", "founder ke",
+                                "owner ke", "মালিকের নাম", "কার অ্যাপ",
+                                "kar app")):
+        reply = "TawZoon অ্যাপের মালিক শা আলী।"
+    elif any(w in low for w in ("tottho", "তথ্য", "ki ki nibo",
+                                "কি কি নিব", "কী কী নিব", "info ki",
+                                "information ki")) and any(
+            w in low for w in ("customer", "কাস্টমার", "tottho", "তথ্য")):
+        reply = ("কাস্টমারের কাছ থেকে এই তথ্যগুলো নিন:\n\nনাম:\n"
+                 "মোবাইল নাম্বার:\nজেলা:\nথানা/উপজেলা:\nগ্রাম/এলাকা:\n"
+                 "বাসা/হোল্ডিং:\nপ্রোডাক্টের নাম:\nপরিমাণ:")
+    elif low.strip() in ("order", "অর্ডার"):
+        reply = intent_reply("order_help")
+    if salam and not reply.startswith("ওয়ালাইকুমুস সালাম"):
+        if _is_pure(text, _PURE_PHRASES["greeting"]):
+            return ("ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ। কেমন আছেন? "
+                    "TawZoon নিয়ে কি জানতে চান?")
+        # Salam plus a real question: return the salam AND answer it.
+        reply = "ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ।\n" + reply
+    return reply
 
 
 def build_reply(text, has_image=False, image_bytes=None, image_mime=None,
@@ -672,7 +769,6 @@ def build_reply(text, has_image=False, image_bytes=None, image_mime=None,
                           for w in _SCREEN_HELP))):
         return EXACT_NOT_FOUND_REPLY
     if has_image and intent == "screenshot":
-        # App/other screenshot: answer from what it shows.
         reply, provider = get_ai_reply(
             text or "Customer sent this screenshot. Explain in Bangla "
                     "what this screen shows and help with it.",
@@ -682,18 +778,23 @@ def build_reply(text, has_image=False, image_bytes=None, image_mime=None,
             print(f"Answered by {provider} (screenshot).", flush=True)
             return reply
         return intent_reply(intent)
-    if intent in _DETERMINISTIC_INTENTS:
-        # Trained section/work replies: exact links, no extra links,
-        # no AI wording drift.
+    if (text or "").strip().lower().strip("!.। ") in _ACK_ONLY:
+        return "ঠিক আছে। আর কিছু জানতে চাইলে বলবেন, আমি আছি।"
+    if intent in _PURE_PHRASES and _is_pure(text, _PURE_PHRASES[intent]):
         return intent_reply(intent)
+    if intent in _DETERMINISTIC_INTENTS:
+        return intent_reply(intent)
+    if intent in _PURE_PHRASES:
+        intent = "unknown"
     reply, provider = get_ai_reply(text, image_url=image_url,
                                    image_bytes=image_bytes,
                                    image_mime=image_mime, context=context)
     if reply:
         print(f"Answered by {provider} (intent={intent}).", flush=True)
-        return reply
+        return _with_links(reply, intent)
     print(f"AI unavailable, FAQ fallback (intent={intent}).")
-    return intent_reply(intent) if intent != "unknown" else faq_reply(text, has_image=has_image)
+    fallback = intent_reply(intent) if intent != "unknown" else faq_reply(text, has_image=has_image)
+    return _with_links(fallback, intent)
 
 
 def send_typing(recipient_id):

@@ -355,5 +355,92 @@ send(payload("jeans pant ta lagbe","9101")); send(payload("oita ki hobe","9101")
 check("context passed to AI",any("jeans pant ta lagbe" in c for c in _ctx),_ctx)
 bot.get_ai_reply=lambda *a,**k:(None,None)
 
+
+# --- reply quality: understand first, answer exactly that ---
+import inspect as _ins
+check("prompt silent reasoning no pitch",
+      "SILENTLY UNDERSTAND" in ai.SYSTEM_PROMPT
+      and "No pitch" in ai.SYSTEM_PROMPT
+      and "indirect hint" not in ai.SYSTEM_PROMPT, "")
+check("temperature lowered", _ins.signature(ai._ask_gemini).parameters["temperature"].default == 0.25, "")
+check("validate pitch rejected unasked",
+      not ai.validate_reply("রিসেলিং করে আয় করতে পারবেন।", "order ta ashe nai", ""), "")
+check("validate pitch allowed when work raised",
+      ai.validate_reply("রিসেলিং করে আয় করতে পারবেন।", "kaj korte chai", ""), "")
+check("validate generic nonanswer rejected",
+      not ai.validate_reply("দুঃখিত, বুঝতে পারলাম না, লিখে পাঠান।", "eta ki", ""), "")
+check("validate ai link rejected",
+      not ai.validate_reply("এখানে যান https://tawzoon.ai.studio/download", "kaj chai", ""), "")
+check("validate repeat previous rejected",
+      not ai.validate_reply("আপনার অর্ডারটা দেখে জানাচ্ছি, একটু অপেক্ষা করুন।",
+          "tarpor", "business: আপনার অর্ডারটা দেখে জানাচ্ছি, একটু অপেক্ষা করুন।"), "")
+check("word boundary okhane not thanks",
+      bot.detect_intent("okhane ki ache") != "thanks"
+      and bot.detect_intent("this ta ki") != "greeting", bot.detect_intent("okhane ki ache"))
+_ai_calls = []
+def _mock_ai(answer):
+    def f(msg, *a, **k):
+        _ai_calls.append((msg, k.get("context", "")))
+        return (answer, "mock")
+    return f
+bot.RECENT_TRIGGERS.clear()
+bot.get_ai_reply = _mock_ai("অর্ডারটা কেন আসে নাই দেখছি, অর্ডার নাম্বারটা দিবেন?")
+r = send(payload("hello, amar order ta ekhono ashe nai", "5001"))
+check("greeting+question answered not pitch",
+      r and "অর্ডার নাম্বার" in r[0][1] and "রিসেলিং কাজ সম্পর্কে" not in r[0][1], r)
+r = send(payload("assalamu alaikum, order ta kobe ashbe bolen to", "5002"))
+check("salam+question both answered",
+      r and r[0][1].startswith("ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ")
+      and "অর্ডার নাম্বার" in r[0][1], r)
+bot.get_ai_reply = _mock_ai("ব্যালেন্স কম দেখানোর কারণটা দেখছি, স্ক্রিনশটটা দিবেন?")
+r = send(payload("na bhai kaj na, dashboard e balance kom dekhacche keno", "5003"))
+check("correction answered, section link only",
+      r and "স্ক্রিনশট" in r[0][1] and "tawzoon.ai.studio/dashboard" in r[0][1]
+      and "download" not in r[0][1], r)
+bot.get_ai_reply = _mock_ai("বাসায় বসেই শুরু করতে পারবেন, প্রথমে অ্যাকাউন্টটা খুলুন।")
+r = send(payload("bashay boshe income korte chai, kivabe shuru korbo", "5004"))
+check("work varied phrasing links once",
+      r and r[0][1].count("tawzoon.ai.studio/download") == 1
+      and r[0][1].count("tawzoon.ai.studio/register") == 1, r)
+bot.get_ai_reply = _mock_ai("অ্যাকাউন্ট খোলার ধাপটা সহজ, তথ্যগুলো দিয়ে এগিয়ে যান।")
+r = send(payload("account khulte giye atkay gesi, bujhtesi na", "5005"))
+check("registration ai + exact links",
+      r and "tawzoon.ai.studio/register" in r[0][1]
+      and "youtube.com/shorts" in r[0][1], r)
+bot.get_ai_reply = _mock_ai("কাস্টমার না নিলে ওই প্রোডাক্টের ডেলিভারি চার্জটা আপনাকেই বহন করতে হবে।")
+r = send(payload("customer product na nile ki hobe", "5006"))
+check("customer refusal not info form",
+      r and "ডেলিভারি চার্জ" in r[0][1] and "মোবাইল নাম্বার:" not in r[0][1], r)
+bot.get_ai_reply = _mock_ai("প্রোডাক্টটা কেন পান নাই দেখছি, কোন প্রোডাক্টটা বলবেন?")
+r = send(payload("product ta pai nai ekhono", "5007"))
+check("pai nai product not link resend",
+      r and "আবার পাঠিয়ে দিচ্ছি" not in r[0][1] and "download" not in r[0][1], r)
+r = send(payload("malik er sathe kotha bolbo", "5008"))
+check("malik talk is handoff not owner name",
+      r and "শা আলী" not in r[0][1] and "অপেক্ষা" in r[0][1], r)
+bot.get_ai_reply = _mock_ai("কাজটা এখান থেকেই শুরু করতে পারবেন।")
+r = send(payload("office e giye kaj korte chai", "5009"))
+check("office mention not office-only answer",
+      r and "মোহাম্মদপুর" not in r[0][1] and "download" in r[0][1], r)
+bot.get_ai_reply = _mock_ai("ঠিক আছে, দেখে জানাচ্ছি।")
+_ai_calls.clear()
+send(payload("jeans pant tar dam jante chaisilam", "5010"))
+send(payload("oita ki hobe", "5010"))
+check("context previous only, latest separate",
+      _ai_calls and "jeans pant" in _ai_calls[-1][1]
+      and "oita ki hobe" not in _ai_calls[-1][1], _ai_calls)
+bot.transcribe_audio = lambda b, m: "salam, amar order ta ekhono ashe nai keno"
+bot.get_ai_reply = _mock_ai("অর্ডারটা দেরি হওয়ার কারণ দেখছি, নাম্বারটা দিবেন?")
+r = send(payload(None, "5011", audio=True))
+check("voice question understood and answered",
+      r and "ওয়ালাইকুমুস সালাম" in r[0][1] and "নাম্বারটা" in r[0][1]
+      and "রিসেলিং কাজ সম্পর্কে" not in r[0][1], r)
+bot.get_ai_reply = lambda *a, **k: (None, None)
+r = send(payload("ok", "5012"))
+check("pure ack short no pitch", r and "রিসেলিং" not in r[0][1] and "download" not in r[0][1], r)
+r = send(payload("delivery niye problem, order ta ashe nai", "5013"))
+check("problem not emergency handoff fallback",
+      r and "টিম থেকে একজন" not in r[0][1], r)
+
 print(f"\n{total[0]} checks, {len(fails)} failures")
 sys.exit(1 if fails else 0)

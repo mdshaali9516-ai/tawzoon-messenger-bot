@@ -21,6 +21,8 @@
 #    - Sound human, never mention AI/bot.
 # ============================================================
 
+import re
+
 REGISTER_LINK = "https://tawzoon.ai.studio/register"
 DOWNLOAD_LINK = "https://tawzoon.ai.studio/download"
 GUIDE_LINK = "https://youtube.com/shorts/In_FoAMyM7Q?feature=share"
@@ -115,7 +117,7 @@ _INTENT_KEYWORDS = [
     ("support_help", ["help support", "হেল্প সাপোর্ট", "support page", "সাপোর্ট পেজ", "faq", "জিজ্ঞাসা", "help lagbe", "হেল্প লাগবে", "support lagbe"]),
     ("product_buy", [
         "এটা নিবো", "eta nibo", "এটা নিতে চাই", "eta nite chai",
-        "কিনতে চাই", "kinte chai", "অর্ডার করতে চাই", "order korte chai",
+        "কিনতে চাই", "kinte chai", "kinbo", "কিনবো", "অর্ডার করতে চাই", "order korte chai",
         "এই প্রোডাক্টটা চাই", "product ta nibo",
     ]),
     ("marketing", ["marketing kivabe","মার্কেটিং কিভাবে","post korbo kothay","share korbo kivabe","group e post","কোন গ্রুপে","sell kivabe korbo","বিক্রি করবো কিভাবে","customer pabo kivabe","order pabo kivabe"]),
@@ -124,19 +126,18 @@ _INTENT_KEYWORDS = [
         "ভিডিও কোথায়", "video kothay", "অ্যাপের ভিতরে", "app er vitore",
     ]),
     ("emergency", [
-        "জরুরি", "urgent", "emergency", "সমস্যা", "problem", "অভিযোগ",
+        "জরুরি", "urgent", "emergency", "অভিযোগ",
         "complaint", "অ্যাক্টিভ", "active korun", "activate", "activation",
         "অ্যাকাউন্ট খুলেছি", "account khulechi", "login hocche na",
         "লগইন হচ্ছে না", "টাকা পাইনি", "taka paini", "প্রতারণা", "fraud",
-        "রাগ", "angry",
-    ]),
+            ]),
     ("moderator", [
         "moderator", "modarator", "মডারেটর", "মডারেটার", "mod lagbe",
         "মড লাগবে",
     ]),
     ("salary", [
         "salary", "স্যালারি", "বেতন", "beton", "fixed salary",
-        "মাসিক বেতন", "চাকরি", "chakri", "job", "জব",
+        "মাসিক বেতন", "চাকরি", "chakri",
     ]),
     ("download_help", [
         "download korte parsi na", "download hocche na", "ডাউনলোড হচ্ছে না",
@@ -159,17 +160,16 @@ _INTENT_KEYWORDS = [
     ]),
     ("money", [
         "টাকা লাগবে", "taka lagbe", "টাকা দিতে হবে", "taka dite hobe",
-        "অগ্রিম", "advance", "ফি", "fee", "খরচ", "khoroch",
-        "টাকা লাগে", "কোনো টাকা", "free", "ফ্রি",
+        "অগ্রিম", "advance", "fee",
+        "টাকা লাগে", "কোনো টাকা",
     ]),
     ("product_price", [
-        "দাম", "price", "প্রাইস", "মূল্য", "কত টাকা", "product", "প্রোডাক্ট",
-        "পণ্য", "ponno", "showroom", "শোরুম", "office", "অফিস",
-        "delivery charge", "ডেলিভারি চার্জ", "ডেলিভারি", "delivery",
+        "দাম কত", "dam koto", "দাম", "price", "প্রাইস", "মূল্য", "কত টাকা",
+        "showroom", "শোরুম", "delivery charge", "ডেলিভারি চার্জ",
         "কিনতে চাই", "kinte chai",
     ]),
     ("kaj_reseller", [
-        "ki vabe","kivabe","কিভাবে","ji","জী","job dorkar","জবের খুব দরকার","kaj korte chai","guideline","guide den","hello kaj","kaj resume","kivabe kaj korbo","কিভাবে কাজ করবো","kothay kaj","কোথায় কাজ","kivabe shuru","কিভাবে শুরু","kaj korte cai","kaj korte. cai","korte cai","kaj cai","i want to work","want to work","i want work","work korte","kaj korbo","কাজ করবো", "কাজ করতে চাই", "kaj chai", "কাজ চাই",
+        "ki vabe","kivabe","কিভাবে","ji","জী","job dorkar","জবের খুব দরকার","job korte chai", "job chai", "kaj korte chai","guideline","guide den","hello kaj","kaj resume","kivabe kaj korbo","কিভাবে কাজ করবো","kothay kaj","কোথায় কাজ","kivabe shuru","কিভাবে শুরু","kaj korte cai","kaj korte. cai","korte cai","kaj cai","i want to work","want to work","i want work","work korte","kaj korbo","কাজ করবো", "কাজ করতে চাই", "kaj chai", "কাজ চাই",
         "reseller", "রিসেলার", "reselling", "রিসেলিং", "riselin",
         "আয় করতে", "income", "ইনকাম", "interested", "আগ্রহী",
         "কাজটা কি", "kajta ki", "কি কাজ", "ki kaj", "link dan",
@@ -177,7 +177,7 @@ _INTENT_KEYWORDS = [
         "শুরু করতে চাই", "shuru korte chai",
     ]),
     ("who_are_you", ["tumi ki ai","আপনি কি ai","তুমি কি ai","robot naki","মানুষ নাকি","bot naki"]),
-    ("thanks", ["ok","hmm","acha","আচ্ছা","thank you","thanks","ধন্যবাদ","dhonnobad","শুকরিয়া"]),
+    ("thanks", ["thank you","thanks","ধন্যবাদ","dhonnobad","শুকরিয়া","shukriya"]),
     ("smalltalk", [
         "কেমন আছেন", "kemon achen", "kemon asen", "kamon asen", "kamon achen", "কেমন আছো", "kemon acho",
         "how are you","how r you","ki koren","কি করেন","ki korcho", "কি খবর", "ki khobor", "ভালো আছেন", "bhalo achen",
@@ -186,7 +186,7 @@ _INTENT_KEYWORDS = [
     ]),
     ("greeting", [
         "assalamu", "আসসালামু", "salam", "সালাম", "hello", "হ্যালো",
-        "hi", "হাই", "hey", "kamon aso", "কেমন আছো", "কেমন আছেন",
+        "hi", "হাই", "hey",
     ]),
 ]
 
@@ -206,11 +206,16 @@ def detect_intent(text, has_image=False):
     if lowered:
         for intent, keywords in _INTENT_KEYWORDS:
             for word in keywords:
-                if word in lowered:
-                    # Short greeting words ("hi") must not match
-                    # inside other words ("this", "chhi").
-                    if len(word) <= 2 and lowered not in (word, word + "!"):
-                        continue
+                # Latin keywords match whole words/phrases only:
+                # "ok" must not fire inside "okhane", "hi" inside
+                # "this", "job" inside another word. Bangla keeps
+                # substring matching (suffixes attach to the stem).
+                if word.isascii():
+                    hit = re.search(r"(?<![a-z])" + re.escape(word) +
+                                    r"(?![a-z])", lowered)
+                else:
+                    hit = word in lowered
+                if hit:
                     return intent
 
     if has_image:
@@ -440,7 +445,7 @@ _REPLIES = {
         "সমস্যা থাকলে অবশ্যই জানাবেন, আমরা হেল্প করার চেষ্টা করবো।"
     ),
     "emergency": HANDOFF_REPLY,
-    "unknown": "বুঝতে পেরেছি। 😊 রিসেলিং কাজটা শুরু করতে চাইলে আমি ধাপে ধাপে বুঝিয়ে দিচ্ছি — কোন জায়গা থেকে শুরু করব বলুন তো?",
+    "unknown": "কথাটা আরেকটু পরিষ্কার করে বলবেন? কোন বিষয়ে জানতে চাচ্ছেন সেটা বললেই ঠিকভাবে বুঝিয়ে দিচ্ছি।",
 }
 
 

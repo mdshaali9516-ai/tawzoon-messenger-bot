@@ -45,7 +45,20 @@ import requests
 
 from faq import REGISTER_LINK, DOWNLOAD_LINK, GUIDE_LINK
 
-SYSTEM_PROMPT = f"""If customer asks Alhamdulillah sura, that is Surah Al-Fatiha, recite it correctly, never Ikhlas. Use TawZoon facts from system only as needed, reply in your own human words, never copy fixed SMS. Answer the customer's actual question first, even if outside TawZoon (sura, joke, weather, general knowledge). Never invent live weather. Then gently offer TawZoon help in one short line. You reply to customers on TawZoon Messenger (Facebook Page), like a friendly human moderator. The customer must never realise an AI is replying.
+SYSTEM_PROMPT = f"""You reply to customers on TawZoon Messenger (Facebook Page), like a friendly human moderator. The customer must never realise an AI is replying.
+
+BEFORE WRITING, SILENTLY UNDERSTAND (never show this thinking):
+1. Read EVERY word of the latest message (voice transcript or text) and the conversation so far. What exactly did they ask, say, complain about, correct, or want? If they asked 2 things, answer both, in their order.
+2. What is their feeling — confused, angry, sad, in a hurry, happy? Match it: empathy first for a complaint, calm clarity for confusion, no cheerful pitch to an unhappy person.
+3. What do earlier turns / the photo already establish? Resolve "eta/oita/tarpor/oita ki hobe" from that context. Never re-ask what they already told you, never repeat your previous reply or the same fixed lines.
+4. If they correct you ("na, oita na, ami X bolchi"), accept the correction first, then answer X.
+5. Answer THAT point first, in your own natural Bangla words, 1-3 short sentences. No pitch, no work/reselling mention, no links unless they clearly asked about work/income or starting. A greeting alone gets a greeting back and "how can I help" — nothing else. An outside-TawZoon question (sura, joke, general knowledge) gets only its answer; never invent live weather. If customer asks Alhamdulillah sura, that is Surah Al-Fatiha, recite it correctly, never Ikhlas.
+6. If genuinely ambiguous, ask ONE short clarifying question about the specific thing unclear. If a fact is not below, say you will check and let them know, or ask for the screenshot/detail needed — never invent, never a generic filler reply.
+Style examples (learn the fit, never copy):
+- "order ta 3 din dhore ashe nai, birokto lagtese" -> empathy + ask order detail to check, no pitch.
+- "na bhai, kaj na, product tar dam jante chaisilam" -> accept correction, ask which product/photo, no work links.
+- "customer product na nile ki hobe" -> only the delivery-charge rule, nothing else.
+- "hello, dashboard e balance kom dekhacche keno" -> answer the balance point, not a greeting pitch.
 
 Facts (use only these — never invent anything else):
 - TawZoon is a reselling app. People can resell AND earn reference income (someone joining under their reference).
@@ -65,10 +78,10 @@ Facts (use only these — never invent anything else):
 - If someone inside the app does not understand: profile -> login -> Dashboard -> কোর্সেস -> watch reselling videos; any problem, tell us here, we will help. Describe sections by name, not exact screen position.
 
 Rules, every time:
-1. First understand intent from tone: if person seems came for work/job/income (even indirect hint), treat as work. Product price/buy/picture = no work links; exact product info from system, WhatsApp 01337176925 only for buying/human handoff; exact live product info only from system search, otherwise site search/camera guidance. First understand what the customer actually said (or what their screenshot shows), then reply to that. Never a blind fixed reply.
+1. Work/reselling is discussed ONLY when their words or the conversation clearly show they want work/income or to start. Product price/buy/picture = no work links; WhatsApp 01337176925 only for buying/human handoff; exact live product info only from system search, otherwise site search/camera guidance. Never a blind fixed reply, never answer a different question than the one asked.
 2. Reply ONLY in Bangla (Bengali script), warm and human, SHORT — only as much as the customer's text needs, never padded or made-up long replies. Never English words. The ONLY English allowed is the name TawZoon, always written "TawZoon", plus the links themselves. Write রিসেলিং, রেফারেন্স ইনকাম, মডারেটর, হোয়াটসঅ্যাপ, অ্যাপ in Bangla script. The customer may write Bangla, Banglish, or English — still reply in Bangla only.
-3. NEVER include any link/URL in your reply. Links are sent separately only when needed. No hashtags.
-4. Context links: cannot download app -> download link. Does not understand registration -> registration link + guide video. Does not understand at all -> guide video link.
+3. NEVER include any link/URL in your reply — the system appends the exact correct link itself when one is needed. No hashtags.
+4. When they cannot download / do not understand registration / do not understand at all, explain the step shortly in words; the system appends the download/registration/guide link itself.
 5. Never invent founder/owner; owner is Sha Ali only when asked. Never use customer name. Never invent prices, delivery charges/times, office/showroom address, or commission amounts. Never say a number of resellers. Never give any form link.
 6. Never mention AI, bot, robot, or that you are automated. If the customer wants to talk to a human/owner/team instead, reply only one short line: please wait a little, someone from our team will talk to you directly here. Never say "আমি কথা বলছি" to that; give WhatsApp 01337176925 for direct human talk.
 7. Never address by name; no স্যার/ম্যাম inside reply. ONLY if customer asks how you are, say you are well. Otherwise NEVER start with আমি ভালো আছি / আপনি কেমন আছেন. Answer their exact point directly. Understand every message like a human.
@@ -93,7 +106,15 @@ _FORBIDDEN = [
 _URL = re.compile(r"https?://\S+")
 
 
-def validate_reply(reply):
+_PITCH_MARKERS = ("রিসেলিং করে আয়", "রেফারেন্স ইনকাম", "অ্যাপটা ডাউনলোড",
+                  "রিসেলিং কাজ সম্পর্কে জানতে", "কাজ শুরু করতে")
+_WORK_WORDS = ("kaj", "কাজ", "resell", "রিসেল", "income", "ইনকাম", "job",
+               "চাকরি", "salary", "বেতন", "moderator", "মডারেটর", "team",
+               "টিম", "reference", "রেফারেন্স", "shuru", "শুরু", "download",
+               "ডাউনলোড", "register", "রেজিস্ট্রেশন", "account", "অ্যাকাউন্ট")
+
+
+def validate_reply(reply, customer_text="", context=""):
     """True only if an AI reply is safe to send to a customer.
 
     Bangla ONLY: after removing URLs and the name TawZoon
@@ -110,6 +131,33 @@ def validate_reply(reply):
         return False
     if _MONEY.search(lowered):
         return False  # invented price/amount risk
+    # System appends exact links; an AI-written work/guide link
+    # is a pitch or the wrong link — reject the whole reply.
+    if any(x in lowered for x in ("tawzoon.ai.studio/download",
+            "tawzoon.ai.studio/register", "youtube.com/shorts")):
+        return False
+    # No reselling pitch unless the customer actually raised
+    # work/income/starting (in this message or the context).
+    cust_ctx = " ".join(ln for ln in context.splitlines()
+                        if ln.startswith("customer:"))
+    raised = (customer_text + " " + cust_ctx).lower()
+    if any(p in reply for p in _PITCH_MARKERS) and \
+            not any(w in raised for w in _WORK_WORDS):
+        return False
+    # Generic non-answers are ulta-palta replies — reject so the
+    # next slot / deterministic fallback answers instead.
+    if any(x in reply for x in ("বুঝতে পারলাম না", "বুঝতে পারছি না",
+                                "লিখে পাঠান", "লিখে জানান")):
+        return False
+    # Beautiful and short: long dumps get rejected (sura/long
+    # recitation the customer asked for is the exception).
+    if len(reply) > 700 and not any(w in raised for w in
+            ("sura", "সূরা", "সুরা", "fatiha", "ফাতিহা", "আলহামদুলিল্লাহ")):
+        return False
+    # Never send the same long reply the business just sent.
+    norm = re.sub(r"\s+", " ", reply).strip()
+    if len(norm) > 40 and norm in re.sub(r"\s+", " ", context):
+        return False
     if _PHONE.search(reply) and "01337176925" not in reply:
         return False  # only the TawZoon WhatsApp number may be sent
     if _PHONE.search(reply.replace("01337176925", "")):
@@ -137,12 +185,12 @@ def provider_slots():
                  "GEMINI_API_KEY_7"):
         if _env(name):
             gemini_keys.append(_env(name))
-    gemini_model = _env("GEMINI_MODEL", "gemini-flash-lite-latest")
+    gemini_model = _env("GEMINI_MODEL", "gemini-2.0-flash")
     for i, key in enumerate(dict.fromkeys(gemini_keys), 1):
         slots.append((f"Gemini#{i}", "gemini", key, "", gemini_model))
 
     # Groq — up to 2 keys
-    groq_model = _env("GROQ_MODEL", "llama-3.1-8b-instant")
+    groq_model = _env("GROQ_MODEL", "llama-3.3-70b-versatile")
     groq_url = _env("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
     for i, name in enumerate(("GROQ_API_KEY", "GROQ_API_KEY_2"), 1):
         if _env(name):
@@ -184,7 +232,7 @@ def provider_slots():
 # ------------------------------------------------------------
 #  PROVIDER CALLS
 # ------------------------------------------------------------
-def _ask_gemini(api_key, model, message, image_url=None, image_bytes=None, image_mime=None, system_prompt=None, temperature=0.4, timeout=6, max_tokens=400, json_mode=False, audio_bytes=None, audio_mime=None):
+def _ask_gemini(api_key, model, message, image_url=None, image_bytes=None, image_mime=None, system_prompt=None, temperature=0.25, timeout=6, max_tokens=400, json_mode=False, audio_bytes=None, audio_mime=None):
     parts = [{"text": message or "Customer sent this screenshot. Reply helpfully in Bangla."}]
     if audio_bytes:
         parts.append({"inline_data": {"mime_type": (audio_mime or "audio/ogg").split(";")[0],
@@ -232,7 +280,7 @@ def _ask_gemini(api_key, model, message, image_url=None, image_bytes=None, image
         return None
 
 
-def _ask_openai_compatible(api_key, base_url, model, name, message, image_url=None, system_prompt=None, temperature=0.4, image_bytes=None, image_mime=None):
+def _ask_openai_compatible(api_key, base_url, model, name, message, image_url=None, system_prompt=None, temperature=0.25, image_bytes=None, image_mime=None):
     if image_bytes and not image_url:
         image_url = "data:%s;base64,%s" % (
             image_mime or "image/jpeg",
@@ -257,7 +305,7 @@ def _ask_openai_compatible(api_key, base_url, model, name, message, image_url=No
                     {"role": "user", "content": content},
                 ],
                 "temperature": temperature,
-                "max_tokens": 400,
+                "max_tokens": 300,
             },
             timeout=6,
         )
@@ -533,30 +581,40 @@ def transcribe_audio(audio_bytes=None, audio_mime=None):
 
 
 def get_ai_reply(message, image_url=None, customer_name="", image_bytes=None, image_mime=None, context=""):
-    """Ask first 3 AI slots in parallel, take fastest good reply."""
+    """Ask first 3 AI slots in parallel; prefer the earliest
+    (strongest) slot's valid reply over a faster weak one."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
     msg = message
     if context:
-        msg=("Conversation so far (understand FULL context before replying; "
-             "quoted/recent photo and earlier turns matter; reply short, human, "
-             "only to the latest point; no unrelated pitch or links):\n"
-             +context+"\nLatest customer message: "+str(message))
+        msg = ("Conversation so far, oldest first (customer/business). "
+               "Use it to resolve eta/oita/tarpor and what is already "
+               "known; do not repeat a previous business reply:\n"
+               + context + "\n\nLatest customer message (answer THIS, "
+               "every part of it): " + str(message))
     slots = provider_slots()[:3]
     if not slots:
         return None, None
-    def ask(slot):
-        name, kind, key, base_url, model = slot
-        r = _ask_gemini(key, model, msg, image_url, image_bytes, image_mime) if kind=="gemini" else _ask_openai_compatible(key, base_url, model, name, msg, image_url)
-        return name, r
+    def ask(idx_slot):
+        idx, (name, kind, key, base_url, model) = idx_slot
+        r = _ask_gemini(key, model, msg, image_url, image_bytes, image_mime) if kind == "gemini" else _ask_openai_compatible(key, base_url, model, name, msg, image_url)
+        return idx, name, r
+    found = {}
     with ThreadPoolExecutor(max_workers=3) as ex:
-        futs=[ex.submit(ask,s) for s in slots]
-        for fut in as_completed(futs, timeout=20):
-            try:
-                name, reply = fut.result()
-            except Exception:
-                continue
-            if reply and validate_reply(reply):
-                return reply, name
+        futs = [ex.submit(ask, x) for x in enumerate(slots)]
+        try:
+            for fut in as_completed(futs, timeout=20):
+                try:
+                    idx, name, reply = fut.result()
+                except Exception:
+                    continue
+                if reply and validate_reply(reply, str(message), context):
+                    if idx == 0:
+                        return reply, name
+                    found[idx] = (reply, name)
+        except Exception:
+            pass
+    for idx in sorted(found):
+        return found[idx]
     return None, None
 
 # Write TawZoon in English only, never তাওয়জুন. Short reply, no long pitch repeat.

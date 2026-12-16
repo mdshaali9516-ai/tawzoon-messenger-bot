@@ -1085,7 +1085,8 @@ def find_product_reply(text, has_image=False, image_bytes=None,
 from faq import (REGISTER_LINK as _REG, DOWNLOAD_LINK as _DL,
                  GUIDE_LINK as _GUIDE, TAWZOON_SITE as _SITE,
                  LOGIN_LINK as _LOGIN, DASHBOARD_LINK as _DASH,
-                 ORDERS_LINK as _ORDERS, CART_LINK as _CART)
+                 ORDERS_LINK as _ORDERS, CART_LINK as _CART,
+                 PAGE_LINK as _PAGE)
 _INTENT_LINKS = {
     "registration_help": [_REG, _GUIDE], "download_help": [_DL],
     "app_help": [_GUIDE], "marketing": [_DASH],
@@ -1130,6 +1131,35 @@ def _with_links(reply, intent, text="", context=""):
             "install hocche na", "ডাউনলোড হচ্ছে না",
             "ডাউনলোড করতে পারছি না", "ইনস্টল হচ্ছে না",
             "download hoy na", "ডাউনলোড হয় না"))
+    # Specific link ask = that link straight (16 Dec rule, same
+    # as WhatsApp); reselling context adds the 3 work links.
+    _ctx_low = (context or "").lower()
+    _reselling_ctx = any(w in _ctx_low for w in (
+        "রিসেলিং", "reselling", "reseller", "কাজ শুরু", "kaj"))
+    _specific = None
+    if any(w in low for w in ("home page", "হোম পেজ")):
+        _specific = None
+    elif any(w in low for w in ("page link", "group link", "grup",
+            "পেজ লিংক", "গ্রুপ লিংক", "facebook page", "ফেসবুক পেজ")):
+        _specific = ("আমাদের ফেসবুক পেজ:", _PAGE)
+    elif any(w in low for w in ("website link", "ওয়েবসাইট লিংক",
+            "site link", "website ta din", "ওয়েবসাইটটা দিন")):
+        _specific = ("আমাদের ওয়েবসাইট:", _SITE)
+    elif any(w in low for w in ("download link", "ডাউনলোড লিংক",
+            "app link", "অ্যাপ লিংক", "app ta din", "অ্যাপটা দিন")):
+        _specific = ("অ্যাপ ডাউনলোড:", _DL)
+    elif any(w in low for w in ("register link", "registration link",
+            "রেজিস্ট্রেশন লিংক", "account link", "অ্যাকাউন্ট লিংক")):
+        _specific = ("অ্যাকাউন্ট তৈরি:", _REG)
+    elif any(w in low for w in ("guide link", "guideline link",
+            "গাইডলাইন লিংক", "গাইড লিংক", "video link",
+            "ভিডিও লিংক", "tutorial link")):
+        _specific = ("গাইড ভিডিও:", _GUIDE)
+    if _specific and not _dl_problem:
+        out = reply.rstrip() + "\n\n" + _specific[0] + "\n" + _specific[1]
+        if _reselling_ctx:
+            out += "\n\n" + LINKS_BLOCK
+        return out
     if _work_links_asked(text, context) and not _dl_problem:
         if intent == "products_work":
             reply += "\n\nসব প্রোডাক্ট এখানে দেখতে পারবেন:\n" + _SITE
@@ -1291,7 +1321,12 @@ def _work_links_asked(text, context=""):
             "অ্যাপ পাবো", "অ্যাপ পাব", "download kothay",
             "ডাউনলোড কোথায়", "app link", "অ্যাপ লিংক",
             "link abar", "লিংক আবার", "link pai nai", "লিংক পাই নাই",
-            "link den", "link din", "লিংক দেন", "লিংক দিন")):
+            "link den", "link din", "link ta din", "link ta den",
+            "link daw", "link dao", "link pathao", "link chai",
+            "লিংক দেন", "লিংক দিন", "লিংকটা দিন", "লিংক চাই",
+            "bujhtesi na", "বুঝতেছি না", "comment korsilen",
+            "কমেন্ট করছিলেন", "knock disilen", "নক দিছিলেন",
+            "kivabe korbo", "কিভাবে করবো")):
         return True
     if any(w in low for w in _WORK_HOW):
         if any(w in low for w in ("kaj", "কাজ", "resell", "রিসেল",

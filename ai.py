@@ -189,13 +189,22 @@ def _join_asked(customer_text="", context=""):
                         if ln.startswith("customer:"))
     raised = ((customer_text or "") + " " + cust_ctx).lower()
     low_now = (customer_text or "").lower()
+    if any(w in low_now for w in ("order", "অর্ডার", "product",
+            "প্রোডাক্ট", "hoodie", "হুডি", "dam koto", "দাম কত")):
+        return False
     join_now = any(w in low_now for w in (
         "kaj korte chai", "কাজ করতে চাই", "kaj chai", "কাজ চাই",
         "কাজ করতে আগ্রহী", "kaj korte agrohi",
         "join", "যোগ দি", "shuru korte", "শুরু করতে",
         "kivabe shuru", "কিভাবে শুরু", "account khul",
         "অ্যাকাউন্ট খুল", "register", "রেজিস্ট্রেশন",
-        "link den", "link din", "লিংক দেন",
+        "link den", "link din", "link ta din", "link ta den",
+        "link daw", "link dao", "link pathao", "link chai",
+        "লিংক দেন", "লিংক দিন", "লিংকটা দিন", "লিংক চাই",
+        "website link", "page link", "group link", "app link",
+        "grup", "ওয়েবসাইট লিংক", "পেজ লিংক", "গ্রুপ লিংক",
+        "interested", "interest", "আগ্রহী", "bistarito",
+        "বিস্তারিত", "details den", "details din", "details chai",
         "reseller hote", "রিসেলার হতে", "kaj shuru", "কাজ শুরু",
         "income korte", "ইনকাম করতে", "moderator", "মডারেটর",
         "salary", "বেতন", "chakri", "চাকরি",

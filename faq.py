@@ -33,6 +33,7 @@ LOGIN_LINK = "https://tawzoon.ai.studio/login"
 DASHBOARD_LINK = "https://tawzoon.ai.studio/dashboard"
 ORDERS_LINK = "https://tawzoon.ai.studio/orders"
 CART_LINK = "https://tawzoon.ai.studio/cart"
+PAGE_LINK = "https://www.facebook.com/profile.php?id=61561144460273"
 
 # The 3 links, nicely in serial — exactly as Sha Ali gave them,
 # minus the hashtags (he said those went by mistake).

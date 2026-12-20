@@ -33,16 +33,16 @@ VISUAL_SEARCH_API = TAWZOON_SITE + "api/public/visual-search"
 
 FALLBACK_REPLY = (
     "একটু অপেক্ষা করুন। এই ওয়েবসাইটে ঢুকে উপরে সার্চ আইকনে "
-    "প্রোডাক্টের ছবি দিয়ে সার্চ করে সব ডিটেইলস দেখতে পারবেন:\n"
+    "প্রোডাক্টের ছবি দিয়ে সার্চ করে সব ডিটেইলস দেখতে পারবেন: "
     + TAWZOON_SITE
 )
 EXACT_NOT_FOUND_REPLY = (
     "এই ছবির exact প্রোডাক্টটা TawZoon-এ পাই নাই। "
-    "সব প্রোডাক্ট এখানে দেখতে পারবেন:\n" + TAWZOON_SITE
+    "সব প্রোডাক্ট এখানে দেখতে পারবেন: " + TAWZOON_SITE
 )
 INVALID_SKU_REPLY = (
     "এই কোডে কোনো প্রোডাক্ট পাওয়া যায়নি। কোডটা আবার দেখে "
-    "সঠিক কোডটা পাঠাবেন?\n" + TAWZOON_SITE
+    "সঠিক কোডটা পাঠাবেন? ওয়েবসাইট: " + TAWZOON_SITE
 )
 
 _BANGLA_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
@@ -815,5 +815,5 @@ def format_product_reply(product):
         details.append("সাইজ: " + ", ".join(product["sizes"]))
     if details:
         reply += " " + ", ".join(details) + "।"
-    reply += "\n" + (product.get("url") or TAWZOON_SITE)
+    reply += "\nপ্রোডাক্টের লিংক: " + (product.get("url") or TAWZOON_SITE)
     return reply

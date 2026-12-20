@@ -773,8 +773,7 @@ def _varied_address(reply, title, sender=None, context="",
             return reply
         lines = reply.splitlines()
         for i, ln in enumerate(lines):
-            if ln.strip() and not ln.strip().startswith(
-                    ("http://", "https://")):
+            if ln.strip() and "http" not in ln:
                 m = re.search(r"([।!?])\s*$", ln)
                 if m:
                     lines[i] = ln[:m.start()].rstrip(" ,") + f", {title}" + m.group(1)
@@ -820,14 +819,19 @@ def _final_guard(reply, customer_text="", context="", name=""):
             continue
         seen.add(key); out.append(ln)
     reply = "\n".join(out).strip()
-    sents = re.split(r"(?<=[।!?])\s+", reply)
     seen, out = set(), []
-    for s in sents:
-        k = s.strip().lower()
-        if k and k in seen and "http" not in k:
-            continue
-        seen.add(k); out.append(s)
-    reply = " ".join(out).strip()
+    for ln in reply.splitlines():
+        if not ln.strip():
+            out.append(ln); continue
+        keep = []
+        for s in re.split(r"(?<=[।!?])\s+", ln):
+            k = s.strip().lower()
+            if k and k in seen and "http" not in k:
+                continue
+            seen.add(k); keep.append(s)
+        if keep:
+            out.append(" ".join(keep))
+    reply = "\n".join(out).strip()
     # Links already sent + no new link ask: don't resend block.
     if "tawzoon.ai.studio/download" in (context or "") and \
             not any(w in cust for w in ("link", "লিংক", "download",
@@ -846,8 +850,8 @@ def _final_guard(reply, customer_text="", context="", name=""):
             "লিংক দিলাম", "নিচে লিংক", "লিংকে ক্লিক", "লিংক থেকে",
             "ডাউনলোড করুন", "ডাউনলোড করে", "অ্যাকাউন্ট তৈরি করুন")):
         reply = reply.rstrip(" :") + (
-            "\nঅ্যাপ ডাউনলোড:\nhttps://tawzoon.ai.studio/download"
-            "\nঅ্যাকাউন্ট তৈরি:\nhttps://tawzoon.ai.studio/register")
+            "\nঅ্যাপ ডাউনলোড: https://tawzoon.ai.studio/download"
+            "\nঅ্যাকাউন্ট তৈরি: https://tawzoon.ai.studio/register")
     return reply.strip() or "জি, বলুন।"
 
 
@@ -891,18 +895,11 @@ def add_respect(reply, name, sender=None, context="",
         # detail and the single correct link; address still varies.
         return _varied_address(reply.strip(), title, sender,
                                context, customer_text)
-    url_lines = [ln.strip() for ln in reply.splitlines()
-                 if ln.strip().startswith(("http://", "https://"))]
-    if url_lines and "প্রথমে অ্যাপটা" not in reply:
-        reply = "\n".join(ln for ln in reply.splitlines()
-                          if ln.strip() not in url_lines)
     parts = reply.split("\n\nপ্রথমে অ্যাপটা")
     # Never truncate/drop sentences here (live mutilated
     # replies): length is validation's job, before sending.
     body = parts[0].strip()
     reply = body + (("\n\nপ্রথমে অ্যাপটা" + parts[1]) if len(parts) > 1 else "")
-    if url_lines and "প্রথমে অ্যাপটা" not in reply:
-        reply = reply.rstrip() + "\n" + "\n".join(url_lines)
     reply = re.sub(r",\s*([?!।])", r"\1", reply)
     reply = re.sub(r"\s+([?!।])", r"\1", reply)
     reply = re.sub(r"।+", "।", reply)
@@ -1189,6 +1186,12 @@ from faq import (REGISTER_LINK as _REG, DOWNLOAD_LINK as _DL,
                  LOGIN_LINK as _LOGIN, DASHBOARD_LINK as _DASH,
                  ORDERS_LINK as _ORDERS, CART_LINK as _CART,
                  PAGE_LINK as _PAGE)
+_LINK_LABELS = {
+    _REG: "অ্যাকাউন্ট তৈরি:", _DL: "অ্যাপ ডাউনলোড:",
+    _GUIDE: "গাইড ভিডিও:", _SITE: "ওয়েবসাইট:",
+    _LOGIN: "লগইন:", _DASH: "ড্যাশবোর্ড:",
+    _ORDERS: "অর্ডারস:", _CART: "কার্ট:", _PAGE: "ফেসবুক পেজ:",
+}
 _INTENT_LINKS = {
     "registration_help": [_REG, _GUIDE], "download_help": [_DL],
     "app_help": [_GUIDE], "marketing": [_DASH],
@@ -1258,18 +1261,18 @@ def _with_links(reply, intent, text="", context=""):
             "ভিডিও লিংক", "tutorial link")):
         _specific = ("গাইড ভিডিও:", _GUIDE)
     if _specific and not _dl_problem:
-        out = reply.rstrip() + "\n\n" + _specific[0] + "\n" + _specific[1]
+        out = reply.rstrip() + "\n\n" + _specific[0] + " " + _specific[1]
         if _reselling_ctx:
             out += "\n\n" + LINKS_BLOCK
         return out
     if _work_links_asked(text, context) and not _dl_problem:
         if intent == "products_work":
-            reply += "\n\nসব প্রোডাক্ট এখানে দেখতে পারবেন:\n" + _SITE
+            reply += "\n\nসব প্রোডাক্ট এখানে দেখতে পারবেন: " + _SITE
         return reply.rstrip() + "\n\n" + LINKS_BLOCK
     if _dl_problem:
         # App download problem: ONLY the download link — no
         # register/guide/work pitch (live: 3-link pitch).
-        return reply.rstrip() + "\n" + _DL
+        return reply.rstrip() + "\nঅ্যাপ ডাউনলোড: " + _DL
     if ("pai nai" in low or "পাই নাই" in (text or "")) and (
             any(w in low for w in ("link", "লিংক", "download", "register"))
             or any(w in (context or "").lower() for w in
@@ -1277,12 +1280,13 @@ def _with_links(reply, intent, text="", context=""):
         return reply + "\n\n" + LINKS_BLOCK
     if _explicit_join(text):
         if intent == "products_work":
-            reply += "\n\nসব প্রোডাক্ট এখানে দেখতে পারবেন:\n" + _SITE
+            reply += "\n\nসব প্রোডাক্ট এখানে দেখতে পারবেন: " + _SITE
         return reply + "\n\n" + LINKS_BLOCK
     if intent in ("registration_help", "download_help"):
         # Section ask: only that section's correct link(s).
         for link in _INTENT_LINKS[intent]:
-            reply = reply.rstrip() + "\n" + link
+            reply = (reply.rstrip() + "\n" +
+                     _LINK_LABELS.get(link, "লিংক:") + " " + link)
         return reply
     links = list(_INTENT_LINKS.get(intent, []))
     if intent == "delivery_charge":
@@ -1292,7 +1296,8 @@ def _with_links(reply, intent, text="", context=""):
         links = [_SITE]
     for link in links:
         if link not in reply:
-            reply = reply.rstrip() + "\n" + link
+            reply = (reply.rstrip() + "\n" +
+                     _LINK_LABELS.get(link, "লিংক:") + " " + link)
     return reply
 
 
@@ -1324,8 +1329,8 @@ def _apply_overrides(text, reply, context=""):
             "link koi", "লিংক কই", "link kothay", "লিংক কোথায়",
             "link ta den", "লিংকটা দেন", "link pathan",
             "লিংক পাঠান", "link den", "লিংক দেন")):
-        reply = ("অ্যাপ ডাউনলোডের লিংক:\n" + _DL +
-                 "\n\nঅ্যাকাউন্ট তৈরির লিংক:\n" + _REG)
+        reply = ("অ্যাপ ডাউনলোডের লিংক: " + _DL +
+                 "\n\nঅ্যাকাউন্ট তৈরির লিংক: " + _REG)
     elif "?product=SKU-" in reply or any(
             reply.strip().endswith(x.strip()) for x in (
             EXACT_NOT_FOUND_REPLY, INVALID_SKU_REPLY)):
@@ -1609,7 +1614,7 @@ def _known_topic_fallback(text, intent, context=""):
     if intent in ("product_buy","product_price","products_list","all_products"):
         return ("কোন প্রোডাক্টটা নিতে চান সেটার ছবি, নাম বা কোডটা "
                 "পাঠাবেন? পেলেই ওইটার সঠিক দাম আর লিংক জানিয়ে "
-                "দিচ্ছি। নিজে দেখতে চাইলে এখান থেকে খুঁজতে পারবেন:\n"
+                "দিচ্ছি। নিজে দেখতে চাইলে এখান থেকে খুঁজতে পারবেন: "
                 "https://tawzoon.ai.studio/")
     if intent == "office_help" or _office_work_text(text):
         return intent_reply("office_help")
@@ -1745,7 +1750,7 @@ def build_reply(text, has_image=False, image_bytes=None, image_mime=None, contex
                         "কাজ করতে আগ্রহী", "kaj korte")) \
                     and _DL not in out:
                 if _SITE not in out:
-                    out = out.rstrip() + "\n" + _SITE
+                    out = out.rstrip() + "\nসব প্রোডাক্ট এখানে দেখতে পারবেন: " + _SITE
                 out = out.rstrip() + "\n\n" + LINKS_BLOCK
             return out
         return _with_links(_ai_down_fallback(context), intent, text, context)

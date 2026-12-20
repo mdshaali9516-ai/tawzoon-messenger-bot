@@ -140,26 +140,34 @@ def receive_webhook():
         for event in entry.get("messaging",[]): handle_event(event)
     return "OK",200
 
+_AUDIO_EXTS=(".ogg",".oga",".opus",".mp3",".m4a",".mp4",".wav",
+             ".amr",".aac",".flac")
+def _is_audio_url(url):
+    path=(url or "").split("?")[0].lower()
+    return path.endswith(_AUDIO_EXTS)
 def extract_image_url(message):
     for a in message.get("attachments") or []:
         url=(a.get("payload") or {}).get("url")
-        if url and a.get("type") in ("image","file","sticker",None):
+        if url and a.get("type") in ("image","file","sticker",None) \
+                and not _is_audio_url(url):
             return url
     return None
 def extract_audio_url(message):
     for a in message.get("attachments") or []:
         url=(a.get("payload") or {}).get("url")
-        if url and a.get("type")=="audio":
+        if url and (a.get("type")=="audio"
+                    or (a.get("type")=="file" and _is_audio_url(url))):
             return url
     return None
 
 def fetch_image_bytes(url):
     if not url: return None,None
-    try:
-        r=requests.get(url,timeout=15)
-        if r.status_code==200 and r.content:
-            return r.content, r.headers.get("Content-Type","image/jpeg").split(";")[0]
-    except requests.RequestException: pass
+    for timeout in (15,8):
+        try:
+            r=requests.get(url,timeout=timeout)
+            if r.status_code==200 and r.content:
+                return r.content, r.headers.get("Content-Type","image/jpeg").split(";")[0]
+        except requests.RequestException: pass
     return None,None
 
 _IMAGE_FOLLOWUP = re.compile(
@@ -451,8 +459,8 @@ def _handle_locked(sender,message,claimed_state=None):
     # Generic price/category "kinte chai dam koto" asks WHICH
     # one — no number, no link push.
     _exact_product = "?product=SKU-" in reply
-    _photo_result = is_image and reply.strip() in (
-        PRODUCT_FALLBACK.strip(),EXACT_NOT_FOUND_REPLY.strip(),INVALID_SKU_REPLY.strip())
+    _photo_result = is_image and any(reply.strip().endswith(x.strip())
+        for x in (PRODUCT_FALLBACK,EXACT_NOT_FOUND_REPLY,INVALID_SKU_REPLY))
     if (_exact_product or _photo_result or
             intent in ("human_handoff","emergency")) and WHATSAPP_NUMBER not in reply:
         reply=reply.rstrip()+"\nহোয়াটসঅ্যাপে কথা বলুন: "+WHATSAPP_NUMBER
@@ -964,6 +972,9 @@ def _ambiguous_screenshot_reply(candidates):
         label = cand.get("name") or ""
         if cand.get("sku"):
             label = (label + f" (কোড: SKU-{cand['sku']})").strip()
+        if cand.get("price_visible"):
+            label = (label + f" — ছবিতে দাম: "
+                     f"{cand['price_visible']}").strip()
         if label:
             lines.append("- " + label)
     return ("ছবিটাতে কয়েকটা প্রোডাক্ট দেখা যাচ্ছে। কোন প্রোডাক্টটা "
@@ -1122,9 +1133,18 @@ def _find_product_reply(text, has_image=False, image_bytes=None, image_mime=None
         # gets a generic "available/collection" AI reply.
         if not info.get("kind"):
             info = dict(info); info["second_eye_needed"] = True
+        seen = []
+        if info.get("description"):
+            seen.append("ছবিটা দেখলাম — " + info["description"])
+        if info.get("price_visible"):
+            seen.append("ছবিতে দাম লেখা আছে "
+                        + info["price_visible"] + "।")
+        if info.get("details_visible"):
+            seen.append(info["details_visible"])
+        prefix = (" ".join(seen).strip() + "\n") if seen else ""
         if status == "not_found":
-            return EXACT_NOT_FOUND_REPLY, info
-        return PRODUCT_FALLBACK, info
+            return prefix + EXACT_NOT_FOUND_REPLY, info
+        return prefix + PRODUCT_FALLBACK, info
     if sku:
         status, product = search_live_product_result(text)
         if status == "found" and product:
@@ -1306,8 +1326,9 @@ def _apply_overrides(text, reply, context=""):
             "লিংক পাঠান", "link den", "লিংক দেন")):
         reply = ("অ্যাপ ডাউনলোডের লিংক:\n" + _DL +
                  "\n\nঅ্যাকাউন্ট তৈরির লিংক:\n" + _REG)
-    elif "?product=SKU-" in reply or reply.strip() in (
-            EXACT_NOT_FOUND_REPLY.strip(), INVALID_SKU_REPLY.strip()):
+    elif "?product=SKU-" in reply or any(
+            reply.strip().endswith(x.strip()) for x in (
+            EXACT_NOT_FOUND_REPLY, INVALID_SKU_REPLY)):
         return reply
     if _full_salam(text):
         reply = _strip_salam_reply(reply)
@@ -1656,8 +1677,9 @@ def build_reply(text, has_image=False, image_bytes=None, image_mime=None, contex
         text, has_image=has_image, image_bytes=image_bytes,
         image_mime=image_mime)
     if product_reply and has_image and (shot_info or {}).get(
-            "second_eye_needed") and product_reply in (
-            EXACT_NOT_FOUND_REPLY, PRODUCT_FALLBACK):
+            "second_eye_needed") and any(
+            product_reply.strip().endswith(x.strip()) for x in (
+            EXACT_NOT_FOUND_REPLY, PRODUCT_FALLBACK)):
         # OCR read nothing and exact visual search already ran
         # without an exact win. Second eye is a STRUCTURED
         # classification only: it may open the AI answer path
@@ -1684,7 +1706,8 @@ def build_reply(text, has_image=False, image_bytes=None, image_mime=None, contex
         # that context — never exact-product-not-found. Product
         # photos never reach here (exact search above unchanged).
         visible = (shot_info or {}).get("visible_text") or ""
-        if visible or (shot_info or {}).get("kind"):
+        seen_desc = (shot_info or {}).get("description") or ""
+        if visible or seen_desc or (shot_info or {}).get("kind"):
             message = (
                 "Customer sent a picture that is NOT a product "
                 "photo (logo/brand mark, comment/chat/text/app "
@@ -1699,6 +1722,7 @@ def build_reply(text, has_image=False, image_bytes=None, image_mime=None, contex
                 "all; if the screenshot is about reselling/work "
                 "interest, mention wholesale-rate reselling "
                 "briefly. Write no links yourself.\n"
+                f"Picture description: {seen_desc}\n"
                 f"Screenshot text: {visible}\n"
                 f"Customer caption: {text or '(no caption)'}")
         else:

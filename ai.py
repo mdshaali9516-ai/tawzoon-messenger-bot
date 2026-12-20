@@ -1117,7 +1117,8 @@ page/post/app screen containing the product picture plus visible UI
 text (title, SKU/code, price, buttons, other products).
 Reply with ONLY one JSON object, no markdown, no explanation:
 {"kind":"product|text|app_ui|logo|other","sku":"","name":"","name_truncated":false,
- "ambiguous":false,"candidates":[{"sku":"","name":""}],
+ "description":"","price_visible":"","details_visible":"",
+ "ambiguous":false,"candidates":[{"sku":"","name":"","price_visible":""}],
  "visible_text":""}
 Rules:
 - Read ONLY text actually visible in the image (OCR). Never guess a
@@ -1133,6 +1134,23 @@ Rules:
   it goes in visible_text only, name stays empty.
 - MAIN product = the largest/central product, the one whose page/post
   this is, or the one the customer caption points to.
+- description: what the MAIN product/picture ACTUALLY looks like,
+  in one short plain sentence (Bangla or English): product type,
+  colour, design/pattern, material-looking, for men/women/kids —
+  ONLY what is clearly visible. For a non-product picture, one
+  short sentence on what the screen/scene/logo shows. Never guess
+  a brand/model/material you cannot actually see; empty if unclear.
+- price_visible: the price text shown FOR THE MAIN product, copied
+  exactly (e.g. "৳800", "800 টাকা", crossed old price + sale price
+  both if both are shown, labelled old/sale). ONLY if that price
+  clearly belongs to the main product; a price of a related/other
+  product, delivery charge, balance or phone number is NOT it.
+  Empty if no main-product price is readable — never estimate.
+- details_visible: other readable main-product facts, short:
+  sizes, colours, stock/in-stock/out-of-stock, discount/offer,
+  delivery charge, rating — only text actually visible, empty
+  if none. In candidates, price_visible is that candidate's own
+  visible price under the same rule.
 - If several different products are shown (grid/list/related items)
   and no single main product is clear, set ambiguous true, leave
   sku/name empty, and list up to 4 visible products in candidates
@@ -1163,7 +1181,12 @@ Rules:
   chat lines, buttons, footer (max 1200 chars). Do not include
   phone numbers.
 - Plain product photo with no readable text: kind product, sku and
-  name empty, ambiguous false."""
+  name empty, ambiguous false, but description still says what
+  the product looks like.
+- Look at the WHOLE picture carefully before answering: corners,
+  small text under/beside the product, price tags, size labels
+  and buttons count. Blurry/cut-off text: copy only the part you
+  can truly read, never complete it by guessing."""
 
 
 def _clean_sku(value):
@@ -1175,6 +1198,29 @@ def _clean_sku(value):
         return m.group(1)
     m = re.fullmatch(r"(\d{4,7})", raw)
     return m.group(1) if m else ""
+
+
+def _clean_visible_fact(value, cap=240):
+    """Description/details read from the picture: plain short
+    text, never a phone number carried out of a screenshot."""
+    text = re.sub(r"\s+", " ", str(value or "")).strip(" \"'।,")
+    text = re.sub(r"(?:\+?880|0)1[3-9]\d{8}", "", text).strip()
+    if text.upper() in ("NONE", "NULL", "N/A"):
+        return ""
+    return text[:cap]
+
+
+def _clean_price_visible(value):
+    """Visible main-product price text only: must carry a digit,
+    never a phone number, never an invented amount."""
+    text = _clean_visible_fact(value, cap=80)
+    digits = text.translate(str.maketrans("০১২৩৪৫৬৭৮৯",
+                                          "0123456789"))
+    if not re.search(r"\d", digits):
+        return ""
+    if re.search(r"(?:\+?880|0)1[3-9]\d{8}", digits):
+        return ""
+    return text
 
 
 def _clean_name(value):
@@ -1244,13 +1290,19 @@ def parse_screenshot_extraction(reply):
         if not isinstance(item, dict):
             continue
         cand = {"sku": _clean_sku(item.get("sku")),
-                "name": _clean_name(item.get("name"))}
+                "name": _clean_name(item.get("name")),
+                "price_visible": _clean_price_visible(
+                    item.get("price_visible"))}
         key = (cand["sku"], cand["name"].lower())
         if (cand["sku"] or cand["name"]) and key not in seen:
             seen.add(key)
             candidates.append(cand)
     main_sku = _clean_sku(data.get("sku"))
     main_name = _clean_name(data.get("name"))
+    description = _clean_visible_fact(data.get("description"))
+    price_visible = _clean_price_visible(data.get("price_visible"))
+    details_visible = _clean_visible_fact(
+        data.get("details_visible"))
     # Deterministic eyes guard: a brand/logo word read as the
     # "product name" (live: TawZoon logo treated as a product)
     # is a logo, never a product — unless a real SKU was read.
@@ -1269,6 +1321,10 @@ def parse_screenshot_extraction(reply):
         # title and must never enter exact product search. A
         # visible SKU code in the text may still be answered.
         main_name, candidates = "", []
+        # A balance/other number on a non-product screen is not
+        # a product price; description (what the screen shows)
+        # is kept so the reply can match the picture.
+        price_visible, details_visible = "", ""
     # A visible main SKU/title (e.g. one post showing 4 colours of
     # the SAME product) wins over an ambiguous flag — never erase it.
     ambiguous = (kind == "product"
@@ -1279,6 +1335,9 @@ def parse_screenshot_extraction(reply):
         "sku": "" if ambiguous else main_sku,
         "name": "" if ambiguous else main_name,
         "name_truncated": data.get("name_truncated") is True,
+        "description": description,
+        "price_visible": "" if ambiguous else price_visible,
+        "details_visible": "" if ambiguous else details_visible,
         "ambiguous": ambiguous,
         "candidates": candidates[:4],
         "visible_text": visible_raw.strip()[:1200],
@@ -1320,8 +1379,24 @@ def _merge_ocr(infos):
     longest_text = max((i.get("visible_text") or "" for i in infos),
                        key=len, default="")
     def _with_text(info):
+        # Enrich the winner with what other eyes read: longest
+        # visible text/description, first visible price/details.
+        extra = {}
         if longest_text and not info.get("visible_text"):
-            info = dict(info); info["visible_text"] = longest_text
+            extra["visible_text"] = longest_text
+        for field in ("description", "details_visible"):
+            best = max((i.get(field) or "" for i in infos),
+                       key=len, default="")
+            if best and len(best) > len(info.get(field) or ""):
+                extra[field] = best
+        if not info.get("price_visible"):
+            for i in infos:
+                if i.get("price_visible") and \
+                        i.get("kind") == "product":
+                    extra["price_visible"] = i["price_visible"]
+                    break
+        if extra:
+            info = dict(info); info.update(extra)
         return info
     for info in infos:
         if info.get("sku"):
@@ -1445,10 +1520,16 @@ def extract_screenshot_product_info(image_bytes=None, image_mime=None,
     if info.get("sku") or info.get("name"):
         return info
     if info.get("kind") in NON_PRODUCT_KINDS \
-            and info.get("visible_text"):
+            and (info.get("visible_text")
+                 or info.get("description")):
         # Understood non-product screenshot: do not retry text-band
         # crops (they could hallucinate a product from comment
         # text); the AI layer answers from this context.
+        return info
+    if info.get("kind") == "product" and info.get("description") \
+            and not info.get("visible_text"):
+        # Plain product photo, no text to OCR: the eyes already
+        # described it; text-band crops have nothing to read.
         return info
     # Retry: text-band crops on untried fresh slots first
     # (lite failover included); never a hard-coded alternate
@@ -1460,7 +1541,8 @@ def extract_screenshot_product_info(image_bytes=None, image_mime=None,
         if merged.get("sku") or merged.get("name") \
                 or merged.get("candidates") \
                 or (merged.get("kind") in NON_PRODUCT_KINDS
-                    and merged.get("visible_text")):
+                    and (merged.get("visible_text")
+                         or merged.get("description"))):
             return merged
         info = merged or info
     if info:
@@ -1512,15 +1594,30 @@ def extract_product_query_from_image(image_bytes=None, image_mime=None, caption=
 
 
 
-TRANSCRIBE_PROMPT = """Transcribe this voice note exactly as spoken.
-The speaker may use Bangla, Banglish or English. Return ONLY the
+TRANSCRIBE_PROMPT = """Listen to this WHOLE voice note carefully,
+from the first quiet word to the last, ignoring background noise,
+music and other people; follow the main speaker. Transcribe
+exactly as spoken. The speaker may use Bangla, Banglish or
+English, often about TawZoon reselling: words like TawZoon,
+রিসেলিং/reselling, প্রোডাক্ট/product, SKU code (e.g. SKU-32633),
+দাম/dam, অর্ডার/order, ডেলিভারি, অ্যাকাউন্ট, রেজিস্টার, ডাউনলোড,
+ড্যাশবোর্ড, ব্যালেন্স, উত্তোলন/withdraw, অফিস, মোহাম্মদপুর,
+মডারেটর, রেফারেন্স, হুডি/hoodie, শার্ট, প্যান্ট, জুতা, বোরকা,
+শাড়ি, সাইজ, কালার. Write numbers, prices, phone numbers and
+SKU codes exactly as spoken, digit by digit. Return ONLY the
 transcript text, in the language/script they used, no explanation,
-no quotes, no translation. If there is no clear speech, return empty."""
+no quotes, no translation, no speaker labels. Never invent words
+you did not hear; if a word is truly unclear, write your best
+hearing of it. If there is no clear speech, return empty."""
 
 def _clean_transcript(reply):
     text = re.sub(r"\s+", " ", str(reply or "")).strip()
     text = re.sub(r"^```\w*\s*|\s*```$", "", text).strip(" \"'")
     text = re.sub(r"^(transcript|transcription)\s*:\s*", "", text, flags=re.I)
+    text = re.sub(r"^\s*(speaker|বক্তা)\s*\d*\s*:\s*", "", text, flags=re.I)
+    text = re.sub(r"\[(inaudible|unclear|music|noise|background[^\]]*)\]",
+                  "", text, flags=re.I)
+    text = re.sub(r"\s+", " ", text).strip()
     if text.lower() in ("empty", "none", "no speech", "[no speech]",
                         "no clear speech", "inaudible"):
         return ""
@@ -1557,7 +1654,13 @@ def _whisper_attempt(label, url, key, model, audio_bytes, mime, timeout=8):
             headers={"Authorization": f"Bearer {key}"},
             files={"file": (f"voice.{ext}", audio_bytes, mime)},
             data={"model": model, "response_format": "json",
-                  "prompt": "Bangla, Banglish or English voice note."},
+                  "prompt": ("Bangla, Banglish or English voice note "
+                             "about TawZoon reselling: product, SKU "
+                             "code, dam, order, delivery, account, "
+                             "register, download, dashboard, balance, "
+                             "withdraw, office Mohammadpur, moderator, "
+                             "reference, hoodie, shirt, size, colour. "
+                             "Numbers and codes exactly as spoken.")},
             timeout=timeout)
     except requests.RequestException as e:
         print(f"Voice {label}/{model} error {type(e).__name__} "
@@ -1617,7 +1720,10 @@ def _transcript_quality(text):
         score += 2.0
     if any(w in low for w in ("ami","apni","product","প্রোডাক্ট",
             "kaj","কাজ","dam","দাম","office","অফিস","order","অর্ডার",
-            "ache","আছে","kothay","কোথায়","kivabe","কিভাবে")):
+            "ache","আছে","kothay","কোথায়","kivabe","কিভাবে",
+            "tawzoon","sku","reselling","রিসেলিং","delivery",
+            "ডেলিভারি","balance","ব্যালেন্স","withdraw","উত্তোলন",
+            "register","রেজিস্টার","download","ডাউনলোড")):
         score += 1.5
     return max(0.1, score - penalty)
 

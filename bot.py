@@ -1,8 +1,9 @@
 # ============================================================
 #  TawZoon Messenger Bot — updated 15 Dec 2026 mirroring
 #  WhatsApp bot behaviour. Page ID 370627092795447.
-#  Difference: Messenger DOES give WhatsApp 01337176925 for
-#  human handoff / product buyer. Secrets env only.
+#  Difference: Messenger gives WhatsApp number ONLY when
+#  asked, genuine emergency, or human handoff — never
+#  first/easily, never for picture/exact product (20 Dec).
 # ============================================================
 import hashlib, hmac, os, re, sys, tempfile, threading, time
 from collections import deque
@@ -27,10 +28,10 @@ PORT = int(os.getenv("PORT", "5000"))
 PAGE_ID = "370627092795447"
 SEND_API_URL = "https://graph.facebook.com/v21.0/me/messages"
 WHATSAPP_NUMBER = "01337176925"
-# Sha Ali 20 Dec 21:32: Messenger replies extra-tell the
-# emergency WhatsApp contact (first reply per customer, and
-# always on emergency/human/fallback replies). WhatsApp bot
-# itself stays OFF; this is only the contact line.
+# Sha Ali 20 Dec 21:40 (supersedes 21:32): number ONLY when
+# customer asks for it, genuine emergency, or human handoff.
+# Never first reply, never picture/exact product, never AI-down
+# or voice-fail. WhatsApp customer bot itself stays OFF.
 EMERGENCY_LINE = ("জরুরি দরকার হলে হোয়াটসঅ্যাপে যোগাযোগ "
                   "করুন: " + WHATSAPP_NUMBER)
 EMERGENCY_SENT = set()
@@ -58,6 +59,24 @@ def _with_emergency(sender, reply, force=False):
         _mark_emergency_sent(sender)
         return reply + "\n" + EMERGENCY_LINE
     return reply
+_NUMBER_ASKED = (
+    "whatsapp number", "whatsapp er number", "হোয়াটসঅ্যাপ নাম্বার",
+    "হোয়াটসঅ্যাপ নম্বর", "whatsapp e kotha", "হোয়াটসঅ্যাপে কথা",
+    "contact number", "phone number", "mobile number",
+    "number den", "number din", "number dao", "number ta den",
+    "number ta din", "namber den", "নাম্বার দেন", "নাম্বার দিন",
+    "নাম্বার দাও", "নাম্বারটা দেন", "নম্বর দেন", "নম্বর দিন",
+    "যোগাযোগের নাম্বার", "যোগাযোগের নম্বর", "number lagbe",
+    "নাম্বার লাগবে", "whatsapp ache", "হোয়াটসঅ্যাপ আছে")
+_EMERGENCY_ASKED = ("জরুরি", "urgent", "emergency", "অভিযোগ",
+                    "complaint", "প্রতারণা", "fraud")
+def _number_allowed(text, intent=""):
+    """Number only emergency/asked/human — picture, exact
+    product, generic buy/price and first replies: NO number."""
+    if intent in ("contact_number", "emergency", "human_handoff"):
+        return True
+    low = (text or "").lower()
+    return any(w in low for w in _NUMBER_ASKED + _EMERGENCY_ASKED)
 _REPLY_STATE = threading.local()
 def _send_reply(sender, reply, force_emergency=False):
     ok = send_message(sender, _with_emergency(
@@ -392,8 +411,7 @@ def handle_event(event):
             try:
                 _send_reply(sender, "দুঃখিত, একটু সমস্যা "
                     "হয়েছে। আপনার কথাটা আবার লিখে পাঠাবেন? "
-                    "ঠিক করে জানিয়ে দিচ্ছি।",
-                    force_emergency=True)
+                    "ঠিক করে জানিয়ে দিচ্ছি।")
             except Exception:
                 pass
 
@@ -407,7 +425,7 @@ def _handle_locked(sender,message,claimed_state=None):
         print(f"Voice transcript: {text[:120]!r}",flush=True)
         if not text:
             _vf=_voice_fail_reply(sender)
-            if _vf: _send_reply(sender,add_respect(_vf,customer_name(sender),sender=sender),force_emergency=True)
+            if _vf: _send_reply(sender,add_respect(_vf,customer_name(sender),sender=sender))
             return
         _voice_fail_reset(sender)
     image_url=extract_image_url(message)
@@ -503,21 +521,15 @@ def _handle_locked(sender,message,claimed_state=None):
     if "tawzoon.ai.studio/download" in reply: LINKS_SENT.add(sender)
     low=text.lower()
     reply=_apply_overrides(text,reply,_ctx)
-    # Messenger number/link push rule (Sha Ali complaint: no
-    # photo, yet product link + "call this number"): ONLY an
-    # exact product reply (or a photo they actually sent that
-    # was not found) / human handoff gets the WhatsApp number.
-    # Generic price/category "kinte chai dam koto" asks WHICH
-    # one — no number, no link push.
+    # Number rule (Sha Ali 20 Dec 21:40): ONLY emergency /
+    # asked / human handoff gets the number, and then it MUST
+    # be given. Picture, exact product, generic buy/price,
+    # first reply: NO number — strip it if AI/template pushed.
     _exact_product = "?product=SKU-" in reply
-    _photo_result = is_image and any(reply.strip().endswith(x.strip())
-        for x in (PRODUCT_FALLBACK,EXACT_NOT_FOUND_REPLY,INVALID_SKU_REPLY))
-    if (_exact_product or _photo_result or
-            intent in ("human_handoff","emergency")) and WHATSAPP_NUMBER not in reply:
-        reply=reply.rstrip()+"\nহোয়াটসঅ্যাপে কথা বলুন: "+WHATSAPP_NUMBER
-    elif WHATSAPP_NUMBER in reply and intent not in ("human_handoff","emergency"):
-        # AI/fallback pushed the number without exact product:
-        # strip the number line, keep the actual answer.
+    _num_ok = _number_allowed(text, intent)
+    if _num_ok and WHATSAPP_NUMBER not in reply:
+        reply=reply.rstrip()+"\nহোয়াটসঅ্যাপে যোগাযোগ করুন: "+WHATSAPP_NUMBER
+    elif WHATSAPP_NUMBER in reply and not _num_ok:
         reply="\n".join(ln for ln in reply.splitlines()
                         if WHATSAPP_NUMBER not in ln).strip()
     if intent in ("product_buy","product_price") and not _exact_product:
@@ -531,8 +543,7 @@ def _handle_locked(sender,message,claimed_state=None):
             _state["state"]="answered"; _state["answered_at"]=time.time()
     reply=_final_guard(reply,customer_text=text,context=_ctx,name=name)
     _remember(sender,"business",reply)
-    _force_em = intent in ("human_handoff","emergency") \
-        or reply.strip() in _AI_DOWN
+    _force_em = _number_allowed(text, intent)
     if reply.startswith("ওয়ালাইকুমুস সালাম") or "whatsapp.com/channel" in reply:
         _send_reply(sender,reply,force_emergency=_force_em)
     else:
@@ -1087,8 +1098,8 @@ def _voice_fail_reply(sender):
     if count == 1:
         return "ভয়েসটা ঠিকমতো শুনতে পাই নাই, আরেকবার পাঠাবেন?"
     if count == 2:
-        return "দুঃখিত, এই ভয়েসটাও স্পষ্ট শুনতে পাচ্ছি না। অ্যাডমিন আপনার সাথে কথা বলবে। জরুরি দরকার হলে হোয়াটসঅ্যাপে যোগাযোগ করুন: 01337176925"
-    return "ভয়েসটা এখনো স্পষ্ট শুনতে পাচ্ছি না, কথাটা লিখে পাঠালে উত্তর দিচ্ছি। জরুরি দরকার হলে হোয়াটসঅ্যাপে যোগাযোগ করুন: 01337176925"
+        return "দুঃখিত, এই ভয়েসটাও স্পষ্ট শুনতে পাচ্ছি না। কথাটা লিখে পাঠাবেন? তাহলে ঠিক উত্তরটা দিতে পারব।"
+    return "ভয়েসটা এখনো স্পষ্ট শুনতে পাচ্ছি না, কথাটা লিখে পাঠালে উত্তর দিচ্ছি।"
 
 def _voice_fail_reset(sender):
     VOICE_FAILS.pop(sender, None)
@@ -1295,12 +1306,13 @@ _INTENT_LINKS = {
     "referral_help": [_DASH], "reference": [_DASH],
     "income_history": [_DASH],
     "support_help": [_DASH], "orders_tracking": [_ORDERS],
+    "order_help": [_DASH],
     "cart_checkout": [_CART], "login_help": [_LOGIN],
     "products_list": [_SITE], "all_products": [_SITE],
     "categories_help": [_SITE], "favorites_help": [_SITE],
     "home_shop": [_SITE],
 }
-_DETERMINISTIC_INTENTS = {"human_handoff", "order_help", "emergency"}
+_DETERMINISTIC_INTENTS = {"human_handoff", "emergency", "contact_number"}
 _PURE_PHRASES = {"greeting": ("assalamu alaikum", "assalamualaikum",
                  "আসসালামু আলাইকুম")}
 
@@ -1549,6 +1561,8 @@ def _work_links_asked(text, context=""):
     if _video_link_only_asked(text):
         return False  # only the guide video, no work block
     low = (text or "").lower(); ctx = (context or "").lower()
+    if detect_intent(text) == "order_help":
+        return False  # order how = steps, never work pitch
     if _explicit_join(text) or _reseller_interest(text, context):
         return True
     if any(w in low for w in ("dashboard", "ড্যাশবোর্ড", "login",
@@ -1691,6 +1705,8 @@ def _known_topic_fallback(text, intent, context=""):
     Returns None when no known-topic answer fits."""
     low = (text or "").lower()
     ctx = (context or "").lower()
+    if intent == "order_help":
+        return intent_reply("order_help")
     if _work_links_asked(text, context):
         return ("রিসেলিং কাজটা শুরু করা সহজ। নিচের লিংক থেকে "
                 "প্রথমে অ্যাপটা ডাউনলোড করে অ্যাকাউন্ট তৈরি করুন, "

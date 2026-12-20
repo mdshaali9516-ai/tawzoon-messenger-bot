@@ -11,8 +11,10 @@
 #  Sha Ali's rules (14 Dec 2026, NEW_BOT_SPEC.md):
 #    - 3 links in serial, NO hashtags:
 #        register -> app download -> guide video
-#    - Messenger channel: WhatsApp number 01337176925 ONLY
-#      for exact product / photo-not-found / human handoff.
+#    - Messenger channel: WhatsApp number ONLY when the
+#      customer asks for it, a genuine emergency, or human
+#      handoff. Never first/easily, never for a picture or
+#      exact product (Sha Ali 20 Dec 21:40).
 #    - Moderator not needed now -> offer reselling/reference.
 #    - Team work coming very soon, not now.
 #    - Never invent prices/delivery time/office. Delivery
@@ -27,7 +29,7 @@ import re
 REGISTER_LINK = "https://tawzoon.ai.studio/register"
 DOWNLOAD_LINK = "https://tawzoon.ai.studio/download"
 GUIDE_LINK = "https://youtube.com/shorts/In_FoAMyM7Q?feature=share"
-WHATSAPP = "01337176925"  # Messenger: exact product/handoff only
+WHATSAPP = "01337176925"  # Messenger: emergency/asked/handoff only
 TAWZOON_SITE = "https://tawzoon.ai.studio/"
 LOGIN_LINK = "https://tawzoon.ai.studio/login"
 DASHBOARD_LINK = "https://tawzoon.ai.studio/dashboard"
@@ -69,6 +71,20 @@ PRODUCT_FALLBACK_REPLY = (
 #  moderator question, not a general kaj question.
 # ------------------------------------------------------------
 _INTENT_KEYWORDS = [
+    # Number asked directly (20 Dec): only then give it.
+    ("contact_number", [
+        "whatsapp number", "whatsapp er number", "whatsapp namber",
+        "হোয়াটসঅ্যাপ নাম্বার", "হোয়াটসঅ্যাপ নম্বর", "whatsapp e kotha",
+        "হোয়াটসঅ্যাপে কথা", "contact number", "phone number",
+        "mobile number", "number den", "number din", "number dao",
+        "number ta den", "number ta din", "number ta dao",
+        "namber den", "namber din", "নাম্বার দেন", "নাম্বার দিন",
+        "নাম্বার দাও", "নাম্বারটা দেন", "নাম্বারটা দিন", "নম্বর দেন",
+        "নম্বর দিন", "নম্বর দাও", "যোগাযোগের নাম্বার",
+        "যোগাযোগের নম্বর", "call korar number", "কল করার নাম্বার",
+        "number ache", "নাম্বার আছে", "whatsapp ache",
+        "হোয়াটসঅ্যাপ আছে", "number lagbe", "নাম্বার লাগবে",
+    ]),
     ("human_handoff", [
         "ai এর সাথে", "ai-এর সাথে", "ai er sathe", "ai diye na",
         "ai diye kotha na", "bot er sathe na", "robot er sathe na",
@@ -142,11 +158,12 @@ _INTENT_KEYWORDS = [
         "অ্যাপে বুঝতেছি না", "app e bujhtesi na", "app e bujhi na", "guide video", "গাইড ভিডিও", "প্রোফাইল আইকন", "profile icon",
         "ভিডিও কোথায়", "video kothay", "অ্যাপের ভিতরে", "app er vitore",
     ]),
+    # Genuine emergency only (20 Dec): activation/login/money
+    # questions are normal help, NOT a reason to push number.
     ("emergency", [
-        "জরুরি", "urgent", "emergency", "অভিযোগ",
-        "complaint", "অ্যাক্টিভ", "active korun", "activate", "activation",
-        "অ্যাকাউন্ট খুলেছি", "account khulechi", "login hocche na",
-        "লগইন হচ্ছে না", "টাকা পাইনি", "taka paini", "প্রতারণা", "fraud",
+        "জরুরি", "খুব জরুরি", "urgent", "emergency", "অভিযোগ",
+        "complaint", "প্রতারণা", "fraud", "ekhoni lagbe",
+        "এখনই লাগবে",
             ]),
     ("moderator", [
         "moderator", "modarator", "মডারেটর", "মডারেটার", "mod lagbe",
@@ -510,6 +527,10 @@ _REPLIES = {
         "বুঝিয়ে দেব। ড্যাশবোর্ড: " + DASHBOARD_LINK
     ),
     "human_handoff": HANDOFF_REPLY,
+    "contact_number": (
+        "হ্যাঁ, এই নাম্বারে হোয়াটসঅ্যাপে যোগাযোগ করতে পারবেন: "
+        + WHATSAPP
+    ),
     "withdraw": (
         "ড্যাশবোর্ড থেকে টাকা উত্তোলনে যান। সেখানে উত্তোলনযোগ্য "
         "ব্যালেন্স দেখে বিকাশ বা নগদ বেছে ক্যাশ আউট বা সেন্ড মানি "
@@ -531,7 +552,10 @@ _REPLIES = {
         "ভিডিওগুলো দেখলেই ইনশাআল্লাহ ইনকাম শুরু হয়ে যাবে। কোনো "
         "সমস্যা থাকলে অবশ্যই জানাবেন, আমরা হেল্প করার চেষ্টা করবো।"
     ),
-    "emergency": HANDOFF_REPLY,
+    "emergency": (
+        "বুঝতে পারছি, বিষয়টা জরুরি। সরাসরি হোয়াটসঅ্যাপে "
+        "যোগাযোগ করুন: " + WHATSAPP
+    ),
     "office_help": (
         "আমাদের অফিস মোহাম্মদপুর, ঢাকা, বাংলাদেশ। এখানে মূলত "
         "রিসেলিংয়ের কাজ হয় — প্রোডাক্ট শেয়ার করে অর্ডার নেওয়া, "

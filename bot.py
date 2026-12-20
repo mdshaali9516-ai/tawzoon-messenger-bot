@@ -54,7 +54,7 @@ def _with_emergency(sender, reply, force=False):
     if not reply: return reply
     if WHATSAPP_NUMBER in reply:
         _mark_emergency_sent(sender); return reply
-    if force or sender not in EMERGENCY_SENT:
+    if force:
         _mark_emergency_sent(sender)
         return reply + "\n" + EMERGENCY_LINE
     return reply

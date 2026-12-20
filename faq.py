@@ -51,7 +51,7 @@ LINKS_BLOCK = (
 # admin will talk + WhatsApp number for direct human talk.
 HANDOFF_REPLY = (
     "ঠিক আছে, অ্যাডমিন আপনার সাথে কথা বলবে। "
-    "সরাসরি হোয়াটসঅ্যাপে কথা বলুন: "
+    "জরুরি দরকার হলে হোয়াটসঅ্যাপে যোগাযোগ করুন: "
     f"{WHATSAPP}"
 )
 PRODUCT_FALLBACK_REPLY = (

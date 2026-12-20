@@ -27,6 +27,43 @@ PORT = int(os.getenv("PORT", "5000"))
 PAGE_ID = "370627092795447"
 SEND_API_URL = "https://graph.facebook.com/v21.0/me/messages"
 WHATSAPP_NUMBER = "01337176925"
+# Sha Ali 20 Dec 21:32: Messenger replies extra-tell the
+# emergency WhatsApp contact (first reply per customer, and
+# always on emergency/human/fallback replies). WhatsApp bot
+# itself stays OFF; this is only the contact line.
+EMERGENCY_LINE = ("জরুরি দরকার হলে হোয়াটসঅ্যাপে যোগাযোগ "
+                  "করুন: " + WHATSAPP_NUMBER)
+EMERGENCY_SENT = set()
+EMERGENCY_FILE = os.getenv("EMERGENCY_SENT_FILE", os.path.join(
+    tempfile.gettempdir(), "tawzoon-messenger-emergency.txt"))
+def _load_emergency_sent():
+    try:
+        with open(EMERGENCY_FILE, encoding="utf-8") as fh:
+            for ln in fh:
+                if ln.strip(): EMERGENCY_SENT.add(ln.strip())
+    except OSError: pass
+def _mark_emergency_sent(sender):
+    if sender in EMERGENCY_SENT: return
+    EMERGENCY_SENT.add(sender)
+    try:
+        with open(EMERGENCY_FILE, "a", encoding="utf-8") as fh:
+            fh.write(str(sender) + chr(10))
+    except OSError: pass
+def _with_emergency(sender, reply, force=False):
+    reply = (reply or "").strip()
+    if not reply: return reply
+    if WHATSAPP_NUMBER in reply:
+        _mark_emergency_sent(sender); return reply
+    if force or sender not in EMERGENCY_SENT:
+        _mark_emergency_sent(sender)
+        return reply + "\n" + EMERGENCY_LINE
+    return reply
+_REPLY_STATE = threading.local()
+def _send_reply(sender, reply, force_emergency=False):
+    ok = send_message(sender, _with_emergency(
+        sender, reply, force=force_emergency))
+    if ok: _REPLY_STATE.sent = True
+    return ok
 # Pause rule (Sha Ali 16 Dec): Messenger human handoff has
 # NO pause at all (and no wait/30-min wording; WhatsApp only)
 # — admin + WhatsApp number, then next message replies
@@ -44,7 +81,7 @@ def manual_pause_seconds(): return _pause_seconds("MANUAL_PAUSE_SECONDS",300)
 MANUAL_PAUSE_SECONDS=manual_pause_seconds()
 # Stale webhook replay guard (Messenger event timestamp ms):
 # ignore customer events older than 10 min entirely.
-STALE_MESSAGE_SECONDS_DEFAULT=600
+STALE_MESSAGE_SECONDS_DEFAULT=1800
 def stale_message_seconds():
     raw=(os.getenv("STALE_MESSAGE_SECONDS") or "").strip()
     if not raw: return STALE_MESSAGE_SECONDS_DEFAULT
@@ -75,16 +112,17 @@ RECENT_IMAGE_TTL = 600
 # Caption text may precede the image event by >40s live (round 3
 # doubles: text timed out, claimed the PREVIOUS answered picture,
 # image then replied again). Wait long enough for the pair image.
-FOLLOWUP_WAIT_SECONDS = 90
+FOLLOWUP_WAIT_SECONDS = 45
 RECENT_TRIGGERS = {}
 IMAGE_DEDUPE_TTL = 120
-TEXT_DEDUPE_TTL = 30
+TEXT_DEDUPE_TTL = 10
 RECENT_PRODUCT_REPLIES = {}
 PRODUCT_REPLY_DEDUPE_TTL = 120
 _SENDER_LOCKS = {}
 _SENDER_LOCKS_GUARD = threading.Lock()
 app = Flask(__name__)
 _load_seen_ids()
+_load_emergency_sent()
 
 def already_seen(mid):
     if not mid: return False
@@ -289,7 +327,7 @@ def handle_event(event):
     message=event.get("message")
     if not message: return
     if message.get("is_echo"):
-        if str(message.get("app_id"))=="1699271991830346": return
+        if message.get("app_id"): return  # bot/automation echo
         if _is_stale_event(event): return
         rid=str(event.get("recipient",{}).get("id") or "")
         if rid and rid!=PAGE_ID:
@@ -343,8 +381,21 @@ def handle_event(event):
             if time.time()-_start>=FOLLOWUP_WAIT_SECONDS:
                 break  # no pair image: locked handler decides
             time.sleep(0.1)
-    with _sender_lock(sender):
-        _handle_locked(sender,message,_claimed_state)
+    _REPLY_STATE.sent = False
+    try:
+        with _sender_lock(sender):
+            _handle_locked(sender,message,_claimed_state)
+    except Exception:
+        import traceback; traceback.print_exc()
+        if not getattr(_REPLY_STATE, "sent", False) \
+                and not _manual_paused(sender):
+            try:
+                _send_reply(sender, "দুঃখিত, একটু সমস্যা "
+                    "হয়েছে। আপনার কথাটা আবার লিখে পাঠাবেন? "
+                    "ঠিক করে জানিয়ে দিচ্ছি।",
+                    force_emergency=True)
+            except Exception:
+                pass
 
 def _handle_locked(sender,message,claimed_state=None):
     if _manual_paused(sender): return
@@ -356,7 +407,7 @@ def _handle_locked(sender,message,claimed_state=None):
         print(f"Voice transcript: {text[:120]!r}",flush=True)
         if not text:
             _vf=_voice_fail_reply(sender)
-            if _vf: send_message(sender,add_respect(_vf,customer_name(sender),sender=sender))
+            if _vf: _send_reply(sender,add_respect(_vf,customer_name(sender),sender=sender),force_emergency=True)
             return
         _voice_fail_reset(sender)
     image_url=extract_image_url(message)
@@ -409,7 +460,7 @@ def _handle_locked(sender,message,claimed_state=None):
             elif recent and is_availability_question(text) and _availability_duplicate(sender):
                 return  # repeated stock question: one reply only
             elif recent and recent.get("state") in ("claimed","answered") \
-                    and time.time()-recent.get("answered_at",0)<=180 \
+                    and time.time()-recent.get("answered_at",0)<=60 \
                     and not is_explicit_availability(text):
                 return  # pair/previous picture already owns a reply;
                         # NEVER re-claim an answered picture (grid bug)
@@ -429,18 +480,18 @@ def _handle_locked(sender,message,claimed_state=None):
         if _is_duplicate_trigger(sender,"text",digest,TEXT_DEDUPE_TTL): return
     name=customer_name(sender)
     if not text and not is_image:
-        send_message(sender,add_respect("আপনার মেসেজটি পেয়েছি। আপনি কি জানতে চাচ্ছেন একটু লিখে পাঠাবেন? তাহলে বুঝিয়ে দিতে পারব।",name,sender=sender)); return
+        _send_reply(sender,add_respect("আপনার মেসেজটি পেয়েছি। আপনি কি জানতে চাচ্ছেন একটু লিখে পাঠাবেন? তাহলে বুঝিয়ে দিতে পারব।",name,sender=sender)); return
     send_typing(sender)
     if is_image_followup(text) and not is_image:
         reply="ছবিটা এখনো পাই নাই। প্রোডাক্টের ছবিটা আবার পাঠাবেন? ছবি পেলেই নাম, কোড আর দাম জানিয়ে দিচ্ছি।"
-        send_message(sender,add_respect(reply,name,sender=sender,context=_context_text(sender),customer_text=text)); return
+        _send_reply(sender,add_respect(reply,name,sender=sender,context=_context_text(sender),customer_text=text)); return
     _ctx=_context_text(sender)
     _ht=_handoff_trigger(sender,text) if not is_image else None
     if _ht:
         _remember(sender,"customer",text)
         _reply=_human_handoff_reply(sender,_ht)
         _remember(sender,"business",_reply)
-        send_message(sender,_reply); return
+        _send_reply(sender,_reply,force_emergency=True); return
     try:
         _remember(sender,"customer",text or "[product photo]")
         reply=build_reply(text,has_image=is_image,image_bytes=image_bytes,image_mime=image_mime,context=_ctx)
@@ -480,10 +531,12 @@ def _handle_locked(sender,message,claimed_state=None):
             _state["state"]="answered"; _state["answered_at"]=time.time()
     reply=_final_guard(reply,customer_text=text,context=_ctx,name=name)
     _remember(sender,"business",reply)
+    _force_em = intent in ("human_handoff","emergency") \
+        or reply.strip() in _AI_DOWN
     if reply.startswith("ওয়ালাইকুমুস সালাম") or "whatsapp.com/channel" in reply:
-        send_message(sender,reply)
+        _send_reply(sender,reply,force_emergency=_force_em)
     else:
-        send_message(sender,add_respect(reply,name,sender=sender,context=_ctx,customer_text=text))
+        _send_reply(sender,add_respect(reply,name,sender=sender,context=_ctx,customer_text=text),force_emergency=_force_em)
 
 
 # --- Human handoff: no wait wording, NO pause (16 Dec) ---
@@ -614,8 +667,8 @@ def _human_handoff_reply(sender, reason):
           "number sent, bot NOT paused.", flush=True)
     if reason == "annoyed":
         return ("দুঃখিত, বিরক্ত করে ফেললাম। অ্যাডমিন আপনার "
-                "সাথে কথা বলবে। সরাসরি হোয়াটসঅ্যাপে কথা "
-                f"বলুন: {WHATSAPP_NUMBER}")
+                "সাথে কথা বলবে। জরুরি দরকার হলে "
+                f"হোয়াটসঅ্যাপে যোগাযোগ করুন: {WHATSAPP_NUMBER}")
     return HANDOFF_REPLY
 
 
@@ -1034,8 +1087,8 @@ def _voice_fail_reply(sender):
     if count == 1:
         return "ভয়েসটা ঠিকমতো শুনতে পাই নাই, আরেকবার পাঠাবেন?"
     if count == 2:
-        return "দুঃখিত, এই ভয়েসটাও স্পষ্ট শুনতে পাচ্ছি না। অ্যাডমিন আপনার সাথে কথা বলবে। সরাসরি হোয়াটসঅ্যাপে কথা বলুন: 01337176925"
-    return "ভয়েসটা এখনো স্পষ্ট শুনতে পাচ্ছি না, কথাটা লিখে পাঠালে উত্তর দিচ্ছি। সরাসরি হোয়াটসঅ্যাপে কথা বলুন: 01337176925"
+        return "দুঃখিত, এই ভয়েসটাও স্পষ্ট শুনতে পাচ্ছি না। অ্যাডমিন আপনার সাথে কথা বলবে। জরুরি দরকার হলে হোয়াটসঅ্যাপে যোগাযোগ করুন: 01337176925"
+    return "ভয়েসটা এখনো স্পষ্ট শুনতে পাচ্ছি না, কথাটা লিখে পাঠালে উত্তর দিচ্ছি। জরুরি দরকার হলে হোয়াটসঅ্যাপে যোগাযোগ করুন: 01337176925"
 
 def _voice_fail_reset(sender):
     VOICE_FAILS.pop(sender, None)
@@ -1828,12 +1881,19 @@ def send_typing(recipient_id):
 def send_message(recipient_id,text):
     if not PAGE_ACCESS_TOKEN:
         print("PAGE_ACCESS_TOKEN not set — cannot send reply."); return False
-    try:
-        response=requests.post(SEND_API_URL,params={"access_token":PAGE_ACCESS_TOKEN},json={"recipient":{"id":recipient_id},"message":{"text":text[:2000]}},timeout=15)
-    except requests.RequestException as e:
-        print(f"Could not reach Meta: {e}"); return False
-    if response.status_code==200: return True
-    print(f"Meta refused ({response.status_code}): {response.text[:300]}"); return False
+    for _attempt in (1,2):
+        try:
+            response=requests.post(SEND_API_URL,params={"access_token":PAGE_ACCESS_TOKEN},json={"recipient":{"id":recipient_id},"message":{"text":text[:2000]}},timeout=15)
+        except requests.RequestException as e:
+            print(f"Could not reach Meta: {e}")
+            if _attempt==1: time.sleep(1); continue
+            return False
+        if response.status_code==200: return True
+        print(f"Meta refused ({response.status_code}): {response.text[:300]}")
+        if response.status_code>=500 and _attempt==1:
+            time.sleep(1); continue
+        return False
+    return False
 
 if __name__=="__main__":
     if not VERIFY_TOKEN or not PAGE_ACCESS_TOKEN:

@@ -470,6 +470,7 @@ def _handle_locked(sender,message,claimed_state=None):
         # may have registered while the search was running.
         with _STATE_LOCK:
             _state["state"]="answered"; _state["answered_at"]=time.time()
+    reply=_final_guard(reply,customer_text=text,context=_ctx,name=name)
     _remember(sender,"business",reply)
     if reply.startswith("ওয়ালাইকুমুস সালাম") or "whatsapp.com/channel" in reply:
         send_message(sender,reply)
@@ -689,8 +690,15 @@ def _locked_title(name, sender=None, context="", customer_text=""):
                         if ln.startswith("customer:"))
         title = _title_correction(said)
     if not title:
-        title = "ম্যাম" if any(h in (name or "").lower()
-                               for h in FEMALE_HINTS) else "স্যার"
+        # Audit 19 Dec: women were called স্যার, titles flipped.
+        # Known female name / customer says আপু -> ম্যাম.
+        # Unknown -> NEUTRAL, no title at all (never guess স্যার).
+        said_low = (customer_text or "").lower()
+        if any(h in (name or "").lower() for h in FEMALE_HINTS) \
+                or "আপু" in said_low or "apu" in said_low.split():
+            title = "ম্যাম"
+        else:
+            return ""
     if sender:
         _TITLE_LOCK[sender] = title
     return title
@@ -701,6 +709,8 @@ def _apply_locked_title(reply, name, sender=None, context="",
     """Swap any wrong title to the locked one (salam replies
     bypass add_respect, so they need this on their own)."""
     title = _locked_title(name, sender, context, customer_text)
+    if not title:  # neutral: strip any guessed title
+        return re.sub(r"\s*(স্যার|ম্যাম)(?=[,।!?\s]|$)", "", reply or "")
     other = "ম্যাম" if title == "স্যার" else "স্যার"
     return (reply or "").replace(other, title)
 
@@ -716,6 +726,9 @@ def _varied_address(reply, title, sender=None, context="",
     respect is present but natural and never re-greets each time.
     """
     reply = reply.strip()
+    if not title:  # neutral address, no guessed স্যার/ম্যাম
+        reply = re.sub(r"(^|\s)(জি|হ্যাঁ)?\s*(স্যার|ম্যাম)[,।!]?\s*", r"\1", reply)
+        return re.sub(r",\s*([।!?])", r"\1", reply).strip(" ,")
     if sender:
         turn = _ADDRESS_TURN.get(sender, 0)
         _ADDRESS_TURN[sender] = turn + 1
@@ -761,6 +774,72 @@ def _varied_address(reply, title, sender=None, context="",
                 return "\n".join(lines)
         return reply
     return reply  # forms 1 and 4: no sir/ma'am this time
+
+
+def _final_guard(reply, customer_text="", context="", name=""):
+    """Audit 19 Dec last-mile guard, runs on EVERY reply:
+    promised link really present, no false promise/excuse,
+    office Mohammadpur only, no duplicate sentence/link
+    block, ok/no gets a short ack, no name/SKU leak."""
+    reply = (reply or "").strip()
+    cust = re.sub(r"[^a-z\u0980-\u09ff ]", " ",
+                  (customer_text or "").lower()).strip()
+    cust = " ".join(cust.split())
+    # Over-replying to ok/জি/হ্যাঁ/না: one short ack, no links.
+    if cust in ("ok", "okay", "ji", "জি", "হ্যাঁ", "ha", "হুম",
+                "accha", "আচ্ছা", "না", "na", "thik ache", "ঠিক আছে"):
+        return "আচ্ছা।" if cust in ("না", "na") else "ঠিক আছে।"
+    # False promises / invented excuses / wrong office.
+    reply = re.sub(r"(৩০|30)\s*(মিনিট|minute|min)[^।\n]*[।]?", "", reply)
+    reply = reply.replace("মতিঝিল", "মোহাম্মদপুর").replace(
+        "Motijheel", "Mohammadpur")
+    reply = re.sub(r"[^।\n]*(সার্ভার ডাউন|সিস্টেমের সমস্যা|"
+                   r"server down|system problem)[^।\n]*[।]?", "", reply)
+    # Name leak: never address by customer name (wrong-name bug).
+    for tok in re.findall(r"[A-Za-z\u0980-\u09ff]{3,}", name or ""):
+        if tok.lower() not in ("tawzoon",):
+            reply = re.sub(r"(?i)\b" + re.escape(tok) + r"\b\s*[,।]?\s*",
+                           "", reply)
+    # SKU leak outside an exact product reply.
+    if "?product=SKU-" not in reply and "কোড:" not in reply:
+        reply = re.sub(r"\bSKU-\d+\b", "", reply)
+    # Duplicate sentences / duplicate link lines: keep first.
+    seen, out = set(), []
+    for ln in reply.splitlines():
+        key = ln.strip().lower()
+        if key and key in seen:
+            continue
+        seen.add(key); out.append(ln)
+    reply = "\n".join(out).strip()
+    sents = re.split(r"(?<=[।!?])\s+", reply)
+    seen, out = set(), []
+    for s in sents:
+        k = s.strip().lower()
+        if k and k in seen and "http" not in k:
+            continue
+        seen.add(k); out.append(s)
+    reply = " ".join(out).strip()
+    # Links already sent + no new link ask: don't resend block.
+    if "tawzoon.ai.studio/download" in (context or "") and \
+            not any(w in cust for w in ("link", "লিংক", "download",
+                                        "ডাউনলোড", "register",
+                                        "রেজিস্টার", "video", "ভিডিও")):
+        reply = "\n".join(
+            ln for ln in reply.splitlines()
+            if "tawzoon.ai.studio/download" not in ln
+            and "tawzoon.ai.studio/register" not in ln
+            and "youtube.com/shorts" not in ln).strip()
+        reply = re.sub(r"(প্রথমে অ্যাপটা|তারপর এখানে|না বুঝলে এই)[^।\n]*:?\s*",
+                       "", reply).strip()
+    # Promised a link but none present / blank download line:
+    # append the FULL links in the same message.
+    if "http" not in reply and any(w in reply for w in (
+            "লিংক দিলাম", "নিচে লিংক", "লিংকে ক্লিক", "লিংক থেকে",
+            "ডাউনলোড করুন", "ডাউনলোড করে", "অ্যাকাউন্ট তৈরি করুন")):
+        reply = reply.rstrip(" :") + (
+            "\nঅ্যাপ ডাউনলোড:\nhttps://tawzoon.ai.studio/download"
+            "\nঅ্যাকাউন্ট তৈরি:\nhttps://tawzoon.ai.studio/register")
+    return reply.strip() or "জি, বলুন।"
 
 
 def add_respect(reply, name, sender=None, context="",

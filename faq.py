@@ -101,6 +101,12 @@ _INTENT_KEYWORDS = [
     ("cart_checkout", ["cart", "কার্ট", "checkout", "চেকআউট", "add to cart", "sale price change", "profit hisab", "প্রফিট হিসাব"]),
     ("income_history", ["income history", "ইনকাম হিস্ট্রি", "income ledger", "আয়ের হিসাব", "transaction history", "লেনদেনের হিসাব"]),
     ("balance_income", ["balance", "ব্যালেন্স", "commission koto", "কমিশন কত", "add balance", "ব্যালেন্স যোগ", "wallet", "ওয়ালেট"]),
+    # Audit 19 Dec: these intents were ignored/misread.
+    ("approval_help", ["approve koren", "approve korun", "approval", "অনুমোদন", "approve hobe", "active kore den", "অ্যাকাউন্ট অ্যাপ্রুভ", "account approve", "pending ache", "পেন্ডিং আছে"]),
+    ("vendor_help", ["vendor", "ভেন্ডর", "supplier", "সাপ্লায়ার", "product supply", "প্রোডাক্ট সাপ্লাই", "পাইকারি দিবো", "wholesale dibo"]),
+    ("commission_help", ["commission koto percent", "কমিশন কত পারসেন্ট", "commission percent", "কমিশন কত %", "profit koto percent", "লাভ কত পারসেন্ট"]),
+    ("guide_video", ["video ta den", "ভিডিওটা দেন", "video den", "ভিডিও দেন", "guide video den", "শুধু ভিডিও", "shudhu video", "only video"]),
+    ("link_help", ["link koi", "লিংক কই", "link kothay", "লিংক কোথায়", "link ta den", "লিংকটা দেন", "link pathan", "লিংক পাঠান"]),
     ("courses_help", ["course", "কোর্স", "training video", "ট্রেনিং ভিডিও", "guideline video panel"]),
     ("campaign_video", ["campaign", "ক্যাম্পেইন", "video generator", "ভিডিও জেনারেটর", "poster", "পোস্টার", "1080p video", "video edit app", "ভিডিও এডিট অ্যাপ"]),
     ("notifications_help", ["notification", "নোটিফিকেশন", "notice", "নোটিশ"]),
@@ -283,6 +289,27 @@ _REPLIES = {
     # welcome/reselling pitch (Sha Ali 15 Dec 18:22) — work
     # pitch only on explicit work interest.
     "greeting": "জি, বলুন।",
+    # Audit 19 Dec fixes: answer the actual intent, short,
+    # full link only where asked, no time promise.
+    "approval_help": (
+        "আপনার অ্যাকাউন্টের মোবাইল নাম্বারটা এখানে লিখে পাঠান, "
+        "অ্যাডমিন চেক করে অনুমোদনের বিষয়টা দেখবে।"
+    ),
+    "vendor_help": (
+        "ভেন্ডর বা সাপ্লায়ার হিসেবে যোগ দেওয়ার বিষয়টা অ্যাডমিন "
+        "দেখবে। আপনার নাম, মোবাইল নাম্বার আর কি প্রোডাক্ট দিতে "
+        "চান, এখানে লিখে পাঠান।"
+    ),
+    "commission_help": (
+        "কমিশন প্রোডাক্ট অনুযায়ী আলাদা হয়, নির্দিষ্ট একটা "
+        "পারসেন্ট সবার জন্য এক না। অ্যাপে প্রতিটা প্রোডাক্টের "
+        "পাশেই আপনার লাভের হিসাবটা দেখতে পারবেন:\n" + TAWZOON_SITE
+    ),
+    "guide_video": "এই ছোট ভিডিওটা দেখুন:\n" + GUIDE_LINK,
+    "link_help": (
+        "অ্যাপ ডাউনলোডের লিংক:\n" + DOWNLOAD_LINK +
+        "\n\nঅ্যাকাউন্ট তৈরির লিংক:\n" + REGISTER_LINK
+    ),
     "kaj_reseller": (
         "অবশ্যই, বলছি। 😊 TawZoon একটা রিসেলিং অ্যাপ — এখানে আপনি "
         "রিসেলিং করে আয় করতে পারবেন, আবার আপনার রেফারেন্সে কেউ "

@@ -694,7 +694,8 @@ def _locked_title(name, sender=None, context="", customer_text=""):
         # Known female name / customer says আপু -> ম্যাম.
         # Unknown -> NEUTRAL, no title at all (never guess স্যার).
         said_low = (customer_text or "").lower()
-        if any(h in (name or "").lower() for h in FEMALE_HINTS) \
+        if any(h in re.findall(r"[a-z]+", (name or "").lower())
+               for h in FEMALE_HINTS) \
                 or "আপু" in said_low or "apu" in said_low.split():
             title = "ম্যাম"
         else:
@@ -747,16 +748,16 @@ def _varied_address(reply, title, sender=None, context="",
         reply = re.sub(r"\s+([।,!?])", r"\1", reply)
         reply = re.sub(r",\s*([।!?])", r"\1", reply)
     reply = reply.lstrip(" ,")
-    # A sorry that already carries the title is natural as-is.
+    # Sir/Mam VERY rarely (Sha Ali): most replies NO title.
+    # Keep once only on explicit correction, else 1 in 10.
+    if not _title_correction(customer_text) and turn % 10 != 9:
+        reply = re.sub(r"\s*(স্যার|ম্যাম)(?=[,।!?\s]|$)", "", reply)
+        return re.sub(r",\s*([।!?])", r"\1", reply).strip(" ,")
     if reply.startswith(("দুঃখিত " + title, "সরি " + title)):
         return reply
     if title in reply:
-        return reply  # already addressed once; never double স্যার
+        return reply
     form = turn % 5
-    if form == 0:
-        return f"জি {title}, " + reply
-    if form == 2:
-        return f"হ্যাঁ {title}, " + reply
     if form == 3:
         # Title at the end of the first sentence, before any
         # link block, e.g. "অফিস মোহাম্মদপুর, স্যার।"
@@ -859,6 +860,8 @@ def add_respect(reply, name, sender=None, context="",
     reply = re.sub(r"Ша Али!?\s*", "", reply)
     reply = re.sub(r"আসসালাম[ু] আলাইকুম[!।,]?\s*", "", reply)
     reply = re.sub(r"ওয়ালাইকুম আসসালাম[!।,]?\s*", "", reply)
+    if not _full_salam(customer_text):
+        reply = _strip_salam_reply(reply)
     reply = re.sub(r"^(হ্যালো\s*)?(স্যার|ম্যাম)[!।,]?\s*", "", reply.strip())
     # Strip a customer name before Sir/Ma'am, but never eat a
     # sorry/correction word ("দুঃখিত স্যার, ভুল বুঝেছিলাম" must
@@ -1183,7 +1186,7 @@ _INTENT_LINKS = {
 }
 _DETERMINISTIC_INTENTS = {"human_handoff", "order_help", "emergency"}
 _PURE_PHRASES = {"greeting": ("assalamu alaikum", "assalamualaikum",
-                 "আসসালামু আলাইকুম", "salam", "সালাম")}
+                 "আসসালামু আলাইকুম")}
 
 
 def _is_pure(text, phrases):
@@ -1273,21 +1276,46 @@ def _with_links(reply, intent, text="", context=""):
     return reply
 
 
+def _full_salam(text):
+    """True ONLY when customer greeted with the FULL salam
+    at the start: আসসালামু আলাইকুম / assalamu alaikum.
+    Bare "salam/সালাম", or mentioning salam, is NOT full."""
+    t = re.sub(r"^[^a-z\u0980-\u09ff]+", "", (text or "").lower())
+    return bool(re.match(
+        r"(আসসালামু\s+আলাইকুম|assalamu\s*alaikum|"
+        r"assalamualaikum|as-salamu\s+alaikum)\b", t))
+
+
+def _strip_salam_reply(reply):
+    reply = re.sub(r"ওয়ালাইকুমুস\s+সালাম(\s+ওয়া\s+রাহমাতুল্লাহ)?[!।,]?\s*",
+                   "", reply or "")
+    reply = re.sub(r"ওয়ালাইকুম\s+আসসালাম[!।,]?\s*", "", reply)
+    reply = re.sub(r"আসসালামু\s+আলাইকুম[!।,]?\s*", "", reply)
+    return reply.strip(" \n,।")
+
+
 def _apply_overrides(text, reply, context=""):
-    """Only the exact salam is deterministic. Every other
-    conversational answer is the AI's own understanding."""
-    if "?product=SKU-" in reply or reply.strip() in (
+    """Walaikum ONLY if customer gave FULL salam first.
+    link koi = exact links directly, never ask which link."""
+    low = (text or "").lower()
+    if not any(w in low for w in ("dashboard", "login", "order",
+            "cart", "register link", "download link")) and \
+            any(m in low or m in (text or "") for m in (
+            "link koi", "লিংক কই", "link kothay", "লিংক কোথায়",
+            "link ta den", "লিংকটা দেন", "link pathan",
+            "লিংক পাঠান", "link den", "লিংক দেন")):
+        reply = ("অ্যাপ ডাউনলোডের লিংক:\n" + _DL +
+                 "\n\nঅ্যাকাউন্ট তৈরির লিংক:\n" + _REG)
+    elif "?product=SKU-" in reply or reply.strip() in (
             EXACT_NOT_FOUND_REPLY.strip(), INVALID_SKU_REPLY.strip()):
         return reply
-    low = (text or "").lower()
-    salam = any(w in low for w in ("assalamu", "salam")) or \
-        "আসসালামু" in (text or "") or "সালাম" in (text or "")
-    if salam and not reply.startswith("ওয়ালাইকুমুস সালাম"):
+    if _full_salam(text):
+        reply = _strip_salam_reply(reply)
         if _is_pure(text, _PURE_PHRASES["greeting"]):
             return ("ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ। কেমন আছেন? "
                     "TawZoon নিয়ে কি জানতে চান?")
-        reply = "ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ।\n" + reply
-    return reply
+        return "ওয়ালাইকুমুস সালাম ওয়া রাহমাতুল্লাহ।\n" + reply
+    return _strip_salam_reply(reply)
 
 
 def _is_correction(text):

@@ -784,6 +784,41 @@ def _varied_address(reply, title, sender=None, context="",
     return reply  # forms 1 and 4: no sir/ma'am this time
 
 
+_GUIDE_VIDEO_URL = "https://youtube.com/shorts/In_FoAMyM7Q?feature=share"
+
+
+def _video_link_only_asked(text):
+    """'video link dao' = ONLY the guide video link (20 Dec):
+    no download/register extra, even in a reselling context.
+    False when the same message also asks to join/work or for
+    the download/register link, or is about course/campaign
+    video (those keep their own replies)."""
+    low = (text or "").lower()
+    if any(w in low for w in ("campaign", "ক্যাম্পেইন", "course",
+            "কোর্স", "training video", "ট্রেনিং ভিডিও",
+            "video generator", "ভিডিও জেনারেটর", "video edit",
+            "ভিডিও এডিট", "download link", "ডাউনলোড লিংক",
+            "register link", "রেজিস্ট্রেশন লিংক", "account link",
+            "অ্যাকাউন্ট লিংক", "kaj korte chai", "কাজ করতে চাই",
+            "kaj chai", "কাজ চাই", "join korte", "যোগ দিতে চাই")):
+        return False
+    return any(w in low for w in (
+        "video link", "ভিডিও লিংক", "guide link", "guideline link",
+        "গাইড লিংক", "গাইডলাইন লিংক", "tutorial link",
+        "guide video", "গাইড ভিডিও", "video dao", "ভিডিও দাও",
+        "video den", "ভিডিও দেন", "video din", "ভিডিও দিন",
+        "video pathao", "ভিডিও পাঠাও", "video ta den",
+        "ভিডিওটা দেন", "shudhu video", "শুধু ভিডিও", "only video"))
+
+
+def _fix_link_layout(reply):
+    """Label + link on the SAME line, always: join an orphan
+    'label:' line (or label + blank line) with the link under
+    it, e.g. work reply 'প্রথমে অ্যাপটা ডাউনলোড করুন: https://…'."""
+    reply = re.sub(r":\s*\n\s*\n?\s*(https?://)", r": \1", reply or "")
+    return reply
+
+
 def _final_guard(reply, customer_text="", context="", name=""):
     """Audit 19 Dec last-mile guard, runs on EVERY reply:
     promised link really present, no false promise/excuse,
@@ -797,6 +832,10 @@ def _final_guard(reply, customer_text="", context="", name=""):
     if cust in ("ok", "okay", "ji", "জি", "হ্যাঁ", "ha", "হুম",
                 "accha", "আচ্ছা", "না", "na", "thik ache", "ঠিক আছে"):
         return "আচ্ছা।" if cust in ("না", "na") else "ঠিক আছে।"
+    # Video-link ask: ONLY the guide video, label+link one
+    # line — never download/register extra (20 Dec).
+    if _video_link_only_asked(customer_text):
+        return "গাইড ভিডিও: " + _GUIDE_VIDEO_URL
     # False promises / invented excuses / wrong office.
     reply = re.sub(r"(৩০|30)\s*(মিনিট|minute|min)[^।\n]*[।]?", "", reply)
     reply = reply.replace("মতিঝিল", "মোহাম্মদপুর").replace(
@@ -852,7 +891,7 @@ def _final_guard(reply, customer_text="", context="", name=""):
         reply = reply.rstrip(" :") + (
             "\nঅ্যাপ ডাউনলোড: https://tawzoon.ai.studio/download"
             "\nঅ্যাকাউন্ট তৈরি: https://tawzoon.ai.studio/register")
-    return reply.strip() or "জি, বলুন।"
+    return _fix_link_layout(reply).strip() or "জি, বলুন।"
 
 
 def add_respect(reply, name, sender=None, context="",
@@ -904,8 +943,8 @@ def add_respect(reply, name, sender=None, context="",
     reply = re.sub(r"\s+([?!।])", r"\1", reply)
     reply = re.sub(r"।+", "।", reply)
     reply = re.sub(r"^[\s,।!]+", "", reply)
-    return _varied_address(reply, title, sender, context,
-                           customer_text)
+    return _fix_link_layout(_varied_address(
+        reply, title, sender, context, customer_text))
 
 
 
@@ -920,7 +959,7 @@ _PROTECTED_INTENTS = {
     "product_page", "support_help", "withdraw", "login_help",
     "referral_help", "favorites_help", "categories_help",
     "all_products", "products_list", "products_work",
-    "income_history", "delivery_charge", "office_help",
+    "income_history", "delivery_charge", "office_help", "guide_video",
     "customer_return",
 }
 _PROTECTED_TEXT = (
@@ -1194,6 +1233,7 @@ _LINK_LABELS = {
 }
 _INTENT_LINKS = {
     "registration_help": [_REG, _GUIDE], "download_help": [_DL],
+    "guide_video": [_GUIDE],
     "app_help": [_GUIDE], "marketing": [_DASH],
     "dashboard_help": [_DASH], "balance_income": [_DASH],
     "withdraw": [_DASH], "courses_help": [_DASH],
@@ -1228,8 +1268,18 @@ def _with_links(reply, intent, text="", context=""):
     only on explicit join/start or link-not-received resend;
     section ask gets its own link; unnamed product/availability
     gets home search link after the AI asks which product."""
+    # Video-link ask first: ONLY the guide video (label+link
+    # same line), no download/register — reselling context
+    # must not add the 3-link block here (20 Dec).
+    if _video_link_only_asked(text):
+        return "গাইড ভিডিও: " + _GUIDE
     reply = re.sub(r"https?://\S+", "", reply)
     reply = re.sub(r"\n*প্রথমে অ্যাপ.*", "", reply, flags=re.S).strip()
+    # Orphan labels left by stripped AI links: drop a label
+    # line that only pointed at a removed link, the correct
+    # label+link lines are appended below.
+    reply = re.sub(r"(?m)^[^\n]*(?:লিংক|ডাউনলোড করুন|অ্যাকাউন্ট তৈরি করুন|"
+                   r"ভিডিওটা দেখুন)\s*:\s*\n?", "", reply).strip()
     low = (text or "").lower()
     _dl_problem = any(m in low for m in (
             "download hocche na", "download korte parsi na",
@@ -1443,6 +1493,8 @@ def _work_links_asked(text, context=""):
     reply (live defect: 'কিভাবে'/'app কোথায় পাবো' got 'download
     easily' with no link). Bare how in a work context counts;
     order/payment/login/office how does not."""
+    if _video_link_only_asked(text):
+        return False  # only the guide video, no work block
     low = (text or "").lower(); ctx = (context or "").lower()
     if _explicit_join(text) or _reseller_interest(text, context):
         return True

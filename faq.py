@@ -105,7 +105,16 @@ _INTENT_KEYWORDS = [
     ("approval_help", ["approve koren", "approve korun", "approval", "অনুমোদন", "approve hobe", "active kore den", "অ্যাকাউন্ট অ্যাপ্রুভ", "account approve", "pending ache", "পেন্ডিং আছে"]),
     ("vendor_help", ["vendor", "ভেন্ডর", "supplier", "সাপ্লায়ার", "product supply", "প্রোডাক্ট সাপ্লাই", "পাইকারি দিবো", "wholesale dibo"]),
     ("commission_help", ["commission koto percent", "কমিশন কত পারসেন্ট", "commission percent", "কমিশন কত %", "profit koto percent", "লাভ কত পারসেন্ট"]),
-    ("guide_video", ["video ta den", "ভিডিওটা দেন", "video den", "ভিডিও দেন", "guide video den", "শুধু ভিডিও", "shudhu video", "only video"]),
+    # Video-link ask = ONLY the guide video (20 Dec): no
+    # download/register extra, whatever the context.
+    ("guide_video", ["video link dao", "video link den", "video link din",
+        "video link", "ভিডিও লিংক দাও", "ভিডিও লিংক দেন", "ভিডিও লিংক",
+        "guide link", "guideline link", "গাইড লিংক", "গাইডলাইন লিংক",
+        "tutorial link", "guide video dao", "guide video den",
+        "guide video", "গাইড ভিডিও", "video dao", "ভিডিও দাও",
+        "video ta den", "ভিডিওটা দেন", "video den", "ভিডিও দেন",
+        "video din", "ভিডিও দিন", "video pathao", "ভিডিও পাঠাও",
+        "শুধু ভিডিও", "shudhu video", "only video"]),
     ("link_help", ["link koi", "লিংক কই", "link kothay", "লিংক কোথায়", "link ta den", "লিংকটা দেন", "link pathan", "লিংক পাঠান"]),
     ("courses_help", ["course", "কোর্স", "training video", "ট্রেনিং ভিডিও", "guideline video panel"]),
     ("campaign_video", ["campaign", "ক্যাম্পেইন", "video generator", "ভিডিও জেনারেটর", "poster", "পোস্টার", "1080p video", "video edit app", "ভিডিও এডিট অ্যাপ"]),

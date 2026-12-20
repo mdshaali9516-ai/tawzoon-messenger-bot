@@ -285,7 +285,19 @@ def fetch_product_detail(code):
         product = normalise_product(payload)
         if product:
             return "found", product
-        return "not_found", None
+    # Live 20 Dec regression: the detail endpoint 404s by code
+    # (SKU-34696) while search finds that exact product, so
+    # every exact picture/SKU claim died at this fetch. Fall
+    # back to live search and claim ONLY an exact code match;
+    # an invalid code matches nothing and stays not_found.
+    wanted = {code.upper(), "SKU-" + code.upper().removeprefix("SKU-"),
+              code.upper().removeprefix("SKU-")}
+    for query in (code, "SKU-" + code.upper().removeprefix("SKU-")):
+        for product in fetch_catalog(query):
+            if str(product.get("sku") or "").upper() in wanted:
+                return "found", product
+        if query.upper() in wanted and len(wanted) == 1:
+            break
     if status == 404:
         return "not_found", None
     return "unavailable", None

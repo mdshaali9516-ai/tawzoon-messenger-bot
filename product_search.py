@@ -32,19 +32,9 @@ TAWZOON_SITE = os.getenv("TAWZOON_BASE_URL", "https://tawzoon.ai.studio/").rstri
 PRODUCT_API = TAWZOON_SITE + "api/public/products"
 VISUAL_SEARCH_API = TAWZOON_SITE + "api/public/visual-search"
 
-FALLBACK_REPLY = (
-    "একটু অপেক্ষা করুন। এই ওয়েবসাইটে ঢুকে উপরে সার্চ আইকনে "
-    "প্রোডাক্টের ছবি দিয়ে সার্চ করে সব ডিটেইলস দেখতে পারবেন: "
-    + TAWZOON_SITE
-)
-EXACT_NOT_FOUND_REPLY = (
-    "এই ছবির exact প্রোডাক্টটা TawZoon-এ পাই নাই। "
-    "সব প্রোডাক্ট এখানে দেখতে পারবেন: " + TAWZOON_SITE
-)
-INVALID_SKU_REPLY = (
-    "এই কোডে কোনো প্রোডাক্ট পাওয়া যায়নি। কোডটা আবার দেখে "
-    "সঠিক কোডটা পাঠাবেন? ওয়েবসাইট: " + TAWZOON_SITE
-)
+FALLBACK_REPLY = "সার্চ আইকনে ছবি দিয়ে সার্চ করুন: " + TAWZOON_SITE
+EXACT_NOT_FOUND_REPLY = "এই exact প্রোডাক্টটা পাই নাই। সব প্রোডাক্ট: " + TAWZOON_SITE
+INVALID_SKU_REPLY = "এই কোডে প্রোডাক্ট নাই। সঠিক কোডটা পাঠাবেন?"
 
 _BANGLA_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 _SYNONYMS = {

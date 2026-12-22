@@ -18,7 +18,7 @@ from product_search import (EXACT_NOT_FOUND_REPLY,
     FALLBACK_REPLY as PRODUCT_FALLBACK, INVALID_SKU_REPLY,
     extract_sku, format_product_reply, is_likely_product_query,
     normalize, search_live_product, search_live_product_result,
-    visual_search_live, fetch_catalog)
+    visual_search_live, fetch_catalog, warm_catalog_async)
 from faq import detect_intent, intent_reply, LINKS_BLOCK, HANDOFF_REPLY
 load_dotenv()
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "")
@@ -26,6 +26,16 @@ PAGE_ACCESS_TOKEN = os.getenv("PAGE_ACCESS_TOKEN", "")
 APP_SECRET = os.getenv("APP_SECRET", "")
 PORT = int(os.getenv("PORT", "5000"))
 PAGE_ID = "370627092795447"
+# This bot's own Meta app ("TawZoon Messenger Bot"). Echoes
+# carrying THIS app_id are the bot's own replies. Manual
+# replies from Messenger / Meta Business Suite also arrive
+# as echoes WITH an app_id (a different one) — those are
+# team manual replies and must pause the bot (22 Dec fix:
+# previously ANY app_id echo was skipped, so manual replies
+# never paused). Override via BOT_APP_ID(S) env if needed.
+BOT_APP_IDS = {a.strip() for a in (
+    os.getenv("BOT_APP_IDS") or os.getenv("BOT_APP_ID")
+    or "1699271991830346").split(",") if a.strip()}
 SEND_API_URL = "https://graph.facebook.com/v21.0/me/messages"
 WHATSAPP_NUMBER = "01337176925"
 # Sha Ali 20 Dec 21:40 (supersedes 21:32): number ONLY when
@@ -86,7 +96,7 @@ def _send_reply(sender, reply, force_emergency=False):
 # Pause rule (Sha Ali 16 Dec): Messenger human handoff has
 # NO pause at all (and no wait/30-min wording; WhatsApp only)
 # — admin + WhatsApp number, then next message replies
-# normally. ONLY team manual reply/typing pauses AI, 5 min
+# normally. ONLY team manual reply/typing pauses AI, 15 min
 # after the last manual echo. Per chat; other chats continue.
 ANNOYANCE_WINDOW_SECONDS = 600
 ANNOYANCE_EVENTS = {}
@@ -96,7 +106,7 @@ def _pause_seconds(env_name, default):
     try: seconds=int(float(raw))
     except (TypeError,ValueError): return default
     return min(seconds,24*60*60) if seconds>0 else default
-def manual_pause_seconds(): return _pause_seconds("MANUAL_PAUSE_SECONDS",300)
+def manual_pause_seconds(): return _pause_seconds("MANUAL_PAUSE_SECONDS",900)
 MANUAL_PAUSE_SECONDS=manual_pause_seconds()
 # Stale webhook replay guard (Messenger event timestamp ms):
 # ignore customer events older than 10 min entirely.
@@ -219,7 +229,7 @@ def extract_audio_url(message):
 
 def fetch_image_bytes(url):
     if not url: return None,None
-    for timeout in (15,8):
+    for timeout in (8,5):
         try:
             r=requests.get(url,timeout=timeout)
             if r.status_code==200 and r.content:
@@ -346,7 +356,11 @@ def handle_event(event):
     message=event.get("message")
     if not message: return
     if message.get("is_echo"):
-        if message.get("app_id"): return  # bot/automation echo
+        _app_id=str(message.get("app_id") or "").strip()
+        if _app_id and _app_id in BOT_APP_IDS:
+            return  # bot's own echo, not a manual reply
+        # No app_id, or another app's id (Messenger/Business
+        # Suite manual reply): team manual -> pause 15 min.
         if _is_stale_event(event): return
         rid=str(event.get("recipient",{}).get("id") or "")
         if rid and rid!=PAGE_ID:
@@ -555,7 +569,7 @@ def _handle_locked(sender,message,claimed_state=None):
 # human/admin/manush er sathe kotha chai, or is excessively
 # annoyed -> one short admin + WhatsApp number reply, and the
 # bot keeps replying normally to the next message. Only a
-# team manual reply pauses AI (5 min). A single "faltu" is
+# team manual reply pauses AI (15 min). A single "faltu" is
 # NOT enough (normal sorry reply).
 _BOT_WORDS = ("bot", "automation", "automatic", "robot", "ai",
               "বট", "অটোমেশন", "অটোমেটিক", "রোবট", "এআই")
@@ -684,7 +698,7 @@ def _human_handoff_reply(sender, reason):
 
 
 def _manual_paused(sender, now=None):
-    """Team manual chat: AI off until 5 min after the last
+    """Team manual chat: AI off until 15 min after the last
     manual reply in THIS chat, then auto-reconnects."""
     now = time.time() if now is None else now
     expiry = HUMAN_PAUSED.get(sender, 0)
@@ -1154,33 +1168,66 @@ def _find_product_reply(text, has_image=False, image_bytes=None, image_mime=None
             reply = _strict_name_reply(text)
             if reply:
                 return reply, None
-        # Picture-speed: OCR first with short grace (instant SKU/
-        # name claim never starts visual, as before); if OCR is
-        # slow, visual search runs IN PARALLEL instead of after
-        # OCR waves+crops. Exact rules unchanged.
+        # Picture-speed race (20 Dec): OCR and visual search
+        # start together; whichever first produces an exact
+        # claim replies at once. Before, visual could finish
+        # but the reply still waited for OCR waves (up to 35s).
+        # Exact rules unchanged: caption SKU/name above already
+        # won instantly; visual exact wins over OCR reading;
+        # OCR visible SKU/name wins without waiting visual.
         from concurrent.futures import ThreadPoolExecutor as _TPE
         _ex = _TPE(max_workers=2)
         _ocr_fut = _ex.submit(extract_screenshot_product_info,
                               image_bytes=image_bytes,
                               image_mime=image_mime, caption=text)
-        _visual_fut = [None]
+        _visual_fut = _ex.submit(visual_search_live,
+                                 image_bytes, image_mime)
+        _visual_result = [None]
         def _get_visual():
-            if _visual_fut[0] is not None:
+            if _visual_result[0] is None:
                 try:
-                    return _visual_fut[0].result(timeout=50)
+                    _visual_result[0] = _visual_fut.result(timeout=50)
                 except Exception:
-                    return "unavailable", None, []
-            return visual_search_live(image_bytes, image_mime)
-        from concurrent.futures import TimeoutError as _FTimeout
-        try:
-            info = _ocr_fut.result(timeout=2.5) or {}
-        except _FTimeout:
-            _visual_fut[0] = _ex.submit(visual_search_live,
-                                        image_bytes, image_mime)
+                    _visual_result[0] = ("unavailable", None, [])
+            return _visual_result[0]
+        info = None
+        _deadline = time.time() + 45
+        while time.time() < _deadline:
+            # OCR checked first: a visible SKU/name in the
+            # screenshot wins over a visual match (precedence
+            # unchanged); visual exact still returns at once
+            # while OCR is still running (speed race).
+            if _ocr_fut.done():
+                try:
+                    info = _ocr_fut.result() or {}
+                except Exception:
+                    # OCR down: sellable/unknown picture, never
+                    # second-eye AI pitch; exact fallback below.
+                    info = {"kind": "product", "ocr_failed": True}
+                _sku = info.get("sku")
+                _cands = {c["sku"] for c in info.get("candidates") or []
+                          if c.get("sku")}
+                if _sku or (info.get("ambiguous") and len(_cands) == 1) \
+                        or (info.get("name")
+                            and not info.get("name_truncated")):
+                    break
+                _st, _prod, _kw = _get_visual()
+                if _st == "found" and _prod:
+                    _ex.shutdown(wait=False)
+                    return format_product_reply(_prod), None
+                break
+            if _visual_fut.done():
+                _st, _prod, _kw = _get_visual()
+                if _st == "found" and _prod:
+                    _ex.shutdown(wait=False)
+                    return format_product_reply(_prod), None
+                # Visual done, no claim: keep waiting for OCR.
+            time.sleep(0.05)
+        if info is None:
             try:
-                info = _ocr_fut.result(timeout=35) or {}
-            except _FTimeout:
-                info = {}
+                info = _ocr_fut.result(timeout=5) or {}
+            except Exception:
+                info = {"kind": "product", "ocr_failed": True}
         _ex.shutdown(wait=False)
         if info.get("kind") in ("text", "app_ui", "logo", "other") \
                 and info.get("sku"):
@@ -1915,4 +1962,5 @@ if __name__=="__main__":
     if not VERIFY_TOKEN or not PAGE_ACCESS_TOKEN:
         print("ERROR: VERIFY_TOKEN and PAGE_ACCESS_TOKEN must be set."); sys.exit(1)
     print(f"TawZoon Messenger Bot starting... Page ID: {PAGE_ID}")
+    warm_catalog_async()
     app.run(host="0.0.0.0",port=PORT)

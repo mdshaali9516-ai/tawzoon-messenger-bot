@@ -202,6 +202,10 @@ _INTENT_KEYWORDS = [
         "না নিলে কী", "customer na nile", "কাস্টমার না নিলে",
         "refuse korle", "delivery charge ke dibe", "ডেলিভারি চার্জ কে দিবে",
     ]),
+    ("cod_help", [
+        "cash on delivery", "ক্যাশ অন ডেলিভারি", "cod ache",
+        "হাতে পেয়ে টাকা", "hate peye taka",
+    ]),
     ("delivery_charge", [
         "delivery charge", "ডেলিভারি চার্জ", "delivery cost",
         "ডেলিভারি খরচ", "charge koto", "চার্জ কত",
@@ -330,6 +334,7 @@ _REPLIES = {
         "অ্যাপ ডাউনলোড: " + DOWNLOAD_LINK
     ),
     "delivery_charge": "ঢাকার ভিতরে ডেলিভারি চার্জ ৭০ টাকা, আর ঢাকার বাইরে ১২০ টাকা।",
+    "cod_help": "হ্যাঁ, ক্যাশ অন ডেলিভারি আছে — পণ্য হাতে পেয়ে টাকা দিলেই হবে।",
     "reference": "রেফারেন্সে কেউ যোগ দিলে ইনকাম পাবেন।\n\n" + LINKS_BLOCK,
     "team": "টিম হিসেবেও কাজ করা যায়, এখন রিসেলার নেওয়া হচ্ছে।\n\n" + LINKS_BLOCK,
     "money": "এক টাকাও লাগবে না। শুধু কাস্টমার প্রোডাক্ট না নিলে ডেলিভারি চার্জটা আপনাকে দিতে হবে।\n\n" + LINKS_BLOCK,

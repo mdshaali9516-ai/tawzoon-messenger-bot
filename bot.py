@@ -12,8 +12,11 @@ from dotenv import load_dotenv
 from flask import Flask, request
 from ai import (get_ai_reply, extract_screenshot_product_info,
                 classify_clear_nonproduct_picture, transcribe_audio,
-                DELIVERY_CHARGE_REPLY, _delivery_charge_ask,
-                _delivery_charge_complete)
+                DELIVERY_CHARGE_REPLY, DELIVERY_COD_REPLY,
+                COD_REPLY, _delivery_charge_ask,
+                _delivery_charge_complete, _cod_ask,
+                _cod_complete, _total_ask, _total_complete,
+                _total_reply)
 from product_search import (EXACT_NOT_FOUND_REPLY,
     FALLBACK_REPLY as PRODUCT_FALLBACK, INVALID_SKU_REPLY,
     extract_sku, format_product_reply, is_likely_product_query,
@@ -979,9 +982,19 @@ def add_respect(reply, name, sender=None, context="",
     # Keep owner name শাহ আলী when answering who the owner is.
     # Delivery charge asked but either amount missing (live:
     # "ঢাকার বাইরে, ম্যাম।"): direct fact whole, never partial.
-    if _delivery_charge_ask(customer_text) and \
+    if _delivery_charge_ask(customer_text) and _cod_ask(customer_text) and \
+            not (_delivery_charge_complete(reply)
+                 and _cod_complete(reply)):
+        reply = DELIVERY_COD_REPLY
+    elif _delivery_charge_ask(customer_text) and \
             not _delivery_charge_complete(reply):
         reply = DELIVERY_CHARGE_REPLY
+    elif _cod_ask(customer_text) and not _cod_complete(reply) \
+            and "?product=SKU-" not in reply:
+        reply = COD_REPLY
+    elif _total_ask(customer_text) and not _total_complete(
+            reply, customer_text, context):
+        reply = _total_reply(customer_text, context) or reply
     reply = reply.replace("শাহ আলী", "শা আলী")  # owner: Sha Ali, no H
     owner = "শা আলী" in reply and "মালিক" in reply
     if not owner:
@@ -1037,7 +1050,7 @@ _PROTECTED_INTENTS = {
     "product_page", "support_help", "withdraw", "login_help",
     "referral_help", "favorites_help", "categories_help",
     "all_products", "products_list", "products_work",
-    "income_history", "delivery_charge", "office_help", "guide_video",
+    "income_history", "delivery_charge", "cod_help", "office_help", "guide_video",
     "customer_return",
 }
 _PROTECTED_TEXT = (
@@ -1155,6 +1168,8 @@ def _find_product_reply(text, has_image=False, image_bytes=None, image_mime=None
     """
     low = (text or "").lower()
     sku = extract_sku(text)
+    if not has_image and (_cod_ask(text) or _total_ask(text)):
+        return None, None  # COD/total ask, never a product search
     if has_image:
         if sku:
             status, product = search_live_product_result(text)
@@ -1693,12 +1708,22 @@ def _guard_reply(text, reply, context=""):
     defect) is completed with the known fact; a madam/sir
     correction reply that blames the customer becomes the
     clean acknowledgement. Everything else passes through."""
+    if _delivery_charge_ask(text) and _cod_ask(text) and \
+            not (_delivery_charge_complete(reply)
+                 and _cod_complete(reply)):
+        # 22 Dec live: delivery+COD together got only delivery.
+        return DELIVERY_COD_REPLY
     if (_delivery_charge_ask(text)
             or detect_intent(text) == "delivery_charge") and \
             not _delivery_charge_complete(reply):
         # Live truncation "ঢাকার বাইরে, ম্যাম।" (120 missing):
         # incomplete delivery answer -> direct fact whole.
         return DELIVERY_CHARGE_REPLY
+    if _cod_ask(text) and not _cod_complete(reply):
+        return COD_REPLY
+    if _total_ask(text) and not _total_complete(reply, text, context):
+        # 22 Dec live: total ask got details-ask, no total.
+        return _total_reply(text, context) or reply
     if _office_work_text(text):
         if "মোহাম্মদপুর" in reply and any(
                 w in reply for w in ("রিসেলিং", "রেফারেন্স")):
@@ -1758,6 +1783,14 @@ def _known_topic_fallback(text, intent, context=""):
         return ("রিসেলিং কাজটা শুরু করা সহজ। নিচের লিংক থেকে "
                 "প্রথমে অ্যাপটা ডাউনলোড করে অ্যাকাউন্ট তৈরি করুন, "
                 "তারপর গাইড ভিডিওটা দেখলেই বুঝে যাবেন।")
+    if _delivery_charge_ask(text) and _cod_ask(text):
+        return DELIVERY_COD_REPLY
+    if _total_ask(text):
+        total_reply = _total_reply(text, context)
+        if total_reply:
+            return total_reply
+    if intent == "cod_help" or _cod_ask(text):
+        return COD_REPLY
     if intent == "delivery_charge":
         return intent_reply("delivery_charge")
     if intent == "download_help" or any(m in low for m in (

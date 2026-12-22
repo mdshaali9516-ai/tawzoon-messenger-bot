@@ -72,6 +72,7 @@ Facts (use only these — never invent anything else):
 - Moderator: for now no moderator is needed; if needed, customer will definitely be informed. Meanwhile offer reselling/other work forms.
 - This is NOT a fixed-salary job. Income comes from reselling and reference income; people can build a career and earn well.
 - Customer information to collect for an order (only if asked): নাম, মোবাইল নাম্বার, জেলা, থানা/উপজেলা, গ্রাম/এলাকা, বাসা/হোল্ডিং, প্রোডাক্টের নাম, পরিমাণ — list them short.
+- Cash on delivery (COD) IS available: customer pays when the product is in hand ("হ্যাঁ, ক্যাশ অন ডেলিভারি আছে — পণ্য হাতে পেয়ে টাকা দিলেই হবে।"). If delivery charge AND COD are asked together, answer BOTH in that reply, never only one. If asked the order total for a product whose price is in context, state the total first (price x quantity + delivery 70 inside Dhaka / 120 outside; if place unknown give both totals), then ask order details — never ask details without the total.
 - Delivery charge (answer directly and beautifully when asked): Dhaka-r bhitore (inside Dhaka) 70 taka, Dhaka-r baire (outside Dhaka) 120 taka. In Bangla: "ঢাকার ভিতরে ডেলিভারি চার্জ ৭০ টাকা, আর ঢাকার বাইরে ১২০ টাকা।" Never swap or invent another charge.
 - Customer return/refusal: if a customer refuses, does not take, or returns an ordered product, that order's delivery charge must be borne by the reseller, the company will not bear it. Answer that directly; never ask a generic clarifying question. If they ask about an already-delivered return process beyond this, say you will check that order and let them know, and ask the order number/status specifically.
 - Product price/availability with NO picture/name/code yet: link WILL be given, but first nicely ask for that product's picture/name/code ("ছবি, নাম বা কোডটা পাঠাবেন? পেলেই খুঁজে সঠিক লিংক জানিয়ে দিচ্ছি"), and offer the home link https://tawzoon.ai.studio/ as the self-search option. Never dump a link alone as if you knew which product. Category price (hoodie): price differs by design, ask which exact one the same way; never invent a price. If a photo was already shared/quoted in context, never ask for it again.
@@ -474,10 +475,137 @@ def _delivery_charge_complete(reply):
     return bool(inside and outside)
 
 
-def _wrong_money(reply, customer_text=""):
+
+# --- COD + order total (22 Dec live A-Z: delivery+COD asked
+# together got only delivery; total ask got details-ask with
+# no total — money validation also rejected a correct total) ---
+COD_REPLY = "হ্যাঁ, ক্যাশ অন ডেলিভারি আছে — পণ্য হাতে পেয়ে টাকা দিলেই হবে।"
+DELIVERY_COD_REPLY = DELIVERY_CHARGE_REPLY + " " + COD_REPLY
+
+
+def _cod_ask(customer_text=""):
+    low_c = (customer_text or "").lower()
+    return bool(re.search(r"\bcod\b", low_c)) or any(
+        m in low_c for m in (
+            "cash on delivery", "cash-on-delivery",
+            "ক্যাশ অন ডেলিভারি", "ক্যাশ-অন-ডেলিভারি",
+            "হাতে পেয়ে টাকা", "হাতে পেয়ে টাকা",
+            "hate peye taka", "hate peye payment",
+            "product hate peye", "পণ্য হাতে পেয়ে",
+            "delivery te taka", "ডেলিভারিতে টাকা"))
+
+
+def _cod_complete(reply):
+    return any(m in (reply or "") for m in (
+        "ক্যাশ অন ডেলিভারি", "হাতে পেয়ে টাকা", "হাতে পেয়ে টাকা"))
+
+
+def _total_ask(customer_text=""):
+    low_c = (customer_text or "").lower()
+    return any(m in low_c for m in (
+        "total koto", "total kot", "মোট কত", "mot koto",
+        "সব মিলিয়ে কত", "sob miliye koto", "shob miliye koto",
+        "কত পড়বে", "koto porbe", "কত আসবে", "koto asbe",
+        "total ta", "মোটটা", "মোট টাকা"))
+
+
+def _known_price(customer_text="", context=""):
+    """Last exact product price already told to this customer
+    (business line 'দাম: N টাকা'), else a price the customer
+    stated ('2000 takar ...'). Never a delivery charge."""
+    def _num(x):
+        return int(str(x).translate(
+            str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")).replace(",", ""))
+    found = None
+    for ln in (context or "").splitlines():
+        if ln.startswith("customer:"):
+            continue
+        for m in re.finditer(
+                r"(?:দাম|price)\s*[:：]?\s*([0-9০-৯][0-9০-৯,]*)\s*(?:টাকা|taka)?",
+                ln.lower()):
+            v = _num(m.group(1))
+            if v > 120:
+                found = v
+    if found:
+        return found
+    m = re.search(r"([0-9০-৯][0-9০-৯,]*)\s*(?:টাকার|takar|টাকা দামের)",
+                  (customer_text or "").lower())
+    if m and _num(m.group(1)) > 120:
+        return _num(m.group(1))
+    return None
+
+
+def _quantity(customer_text=""):
+    t = (customer_text or "").lower().translate(
+        str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789"))
+    m = re.search(r"(?<![0-9])([1-9][0-9]?)\s*(?:ta|টা|টি|pcs|piece|পিস)\b", t)
+    if not m:
+        m = re.search(r"(?<![0-9])([1-9][0-9]?)\s*(?:টা|টি|পিস)", t)
+    if m:
+        return max(1, min(20, int(m.group(1))))
+    for word, n in (("ekta", 1), ("একটা", 1), ("duita", 2),
+                    ("দুইটা", 2), ("tinta", 3), ("তিনটা", 3),
+                    ("charta", 4), ("চারটা", 4), ("pachta", 5),
+                    ("পাঁচটা", 5)):
+        if word in t:
+            return n
+    return 1
+
+
+def _order_totals(customer_text="", context=""):
+    """(inside_total, outside_total) or None if price unknown."""
+    price = _known_price(customer_text, context)
+    if not price:
+        return None
+    base = price * _quantity(customer_text)
+    return base + 70, base + 120
+
+
+def _total_reply(customer_text="", context=""):
+    """Short total-first reply, or None if price unknown.
+    Place known -> that total; unknown -> both totals."""
+    totals = _order_totals(customer_text, context)
+    if not totals:
+        return None
+    inside, outside = totals
+    low_c = (customer_text or "").lower()
+    outside_ask = any(m in low_c for m in (
+        "dhakar baire", "ঢাকার বাইরে", "outside dhaka"))
+    inside_ask = not outside_ask and any(m in low_c for m in (
+        "dhakar vitore", "dhakar bhitore", "ঢাকার ভিতরে",
+        "inside dhaka", "dhaka te", "ঢাকাতে", "ঢাকায়"))
+    if outside_ask:
+        reply = f"মোট {outside} টাকা পড়বে।"
+    elif inside_ask:
+        reply = f"মোট {inside} টাকা পড়বে।"
+    else:
+        reply = (f"ঢাকার ভিতরে মোট {inside} টাকা, "
+                 f"ঢাকার বাইরে মোট {outside} টাকা।")
+    if any(m in low_c for m in ("order korte", "অর্ডার করতে",
+                                "order korbo", "অর্ডার করবো",
+                                "nite chai", "নিতে চাই")):
+        reply += " অর্ডার করতে নাম, মোবাইল, জেলা, থানা আর ঠিকানা পাঠান।"
+    return reply
+
+
+def _total_complete(reply, customer_text="", context=""):
+    totals = _order_totals(customer_text, context)
+    if not totals:
+        return True  # price unknown: nothing to check against
+    return any(t in _money_amounts(reply) for t in totals)
+
+def _wrong_money(reply, customer_text="", context=""):
     amounts = _money_amounts(reply)
     if not amounts:
         return False
+    # Correct order total from the price already in context
+    # (22 Dec: a right total was rejected as invented money).
+    if _total_ask(customer_text):
+        totals = _order_totals(customer_text, context)
+        if totals:
+            price = _known_price(customer_text, context)
+            allowed = {70, 120, price, totals[0], totals[1]}
+            return not set(amounts) <= allowed
     # Known fact (Sha Ali 15 Dec): inside Dhaka 70, outside 120.
     if _delivery_charge_ask(customer_text) and \
             set(amounts) <= {70, 120}:
@@ -619,6 +747,11 @@ def _validate_reason(reply, customer_text="", context=""):
     if _delivery_charge_ask(customer_text) and \
             not _delivery_charge_complete(reply):
         return "delivery-charge-incomplete"
+    if _cod_ask(customer_text) and not _cod_complete(reply):
+        return "cod-missing"
+    if _total_ask(customer_text) and not _total_complete(
+            reply, customer_text, context):
+        return "total-missing"
     # Madam/sir correction: clean acknowledgement only, never
     # blame the customer for not saying it earlier.
     if _title_correction_ask(customer_text) and \
@@ -646,7 +779,7 @@ def _validate_reason(reply, customer_text="", context=""):
                                   "অ্যাকাউন্ট খুল", "গাইড ভিডিও",
                                   "রিসেলিং", "কাজ শুরু")):
         return "download-pitch"
-    if _wrong_money(reply, customer_text):
+    if _wrong_money(reply, customer_text, context):
         return "money-amount"
     if _URL.search(reply):
         return "ai-written-url"
@@ -835,9 +968,17 @@ def _salvage_reply(reply, customer_text="", context=""):
                 "বলুন, কী জানতে চান?")
     # Delivery charge: incomplete salvage is replaced whole
     # with the direct fact — never one amount alone.
+    if _delivery_charge_ask(customer_text) and _cod_ask(customer_text) and \
+            not (_delivery_charge_complete(text) and _cod_complete(text)):
+        return DELIVERY_COD_REPLY
     if _delivery_charge_ask(customer_text) and \
             not _delivery_charge_complete(text):
         return DELIVERY_CHARGE_REPLY
+    if _cod_ask(customer_text) and not _cod_complete(text):
+        return COD_REPLY
+    if _total_ask(customer_text) and not _total_complete(
+            text, customer_text, context):
+        return _total_reply(customer_text, context) or text
     kept = []
     for sent in _sentences(text):
         if _incomplete_sentence(sent):
@@ -857,7 +998,7 @@ def _salvage_reply(reply, customer_text="", context=""):
             continue
         if _IDENTITY_CLAIM.search(sent) or _PHONE.search(sent.replace("01337176925", "")):
             continue
-        if _wrong_money(sent, customer_text):
+        if _wrong_money(sent, customer_text, context):
             continue
         if any(bad.lower() in sent.lower() for bad in _FORBIDDEN):
             continue

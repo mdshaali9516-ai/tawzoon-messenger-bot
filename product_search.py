@@ -20,6 +20,7 @@
 import base64
 import os
 import re
+import threading
 import time
 import unicodedata
 from difflib import SequenceMatcher
@@ -280,36 +281,38 @@ def fetch_product_detail(code):
         if status == 200 and products:
             return "found", products[0]
         return ("not_found" if status == 404 else "unavailable"), None
+    # Speed 20 Dec: detail endpoint 404s by code (SKU-34696)
+    # while search finds it, so search FIRST (one small query,
+    # exact code match only) and use detail only as fallback.
+    # Was: detail GET + up to two limit=200 searches, sequential.
+    wanted = {code.upper(), "SKU-" + code.upper().removeprefix("SKU-"),
+              code.upper().removeprefix("SKU-")}
+    digits = code.upper().removeprefix("SKU-")
+    query = "SKU-" + digits if digits.isdigit() else code
+    try:
+        _found = fetch_catalog(query, limit=20)
+    except TypeError:  # older monkeypatched catalog fns in tests
+        _found = fetch_catalog(query)
+    for product in _found:
+        if str(product.get("sku") or "").upper() in wanted:
+            return "found", product
     status, payload = _get_json(PRODUCT_API + "/" + quote(code))
     if status == 200 and isinstance(payload, dict):
         product = normalise_product(payload)
         if product:
             return "found", product
-    # Live 20 Dec regression: the detail endpoint 404s by code
-    # (SKU-34696) while search finds that exact product, so
-    # every exact picture/SKU claim died at this fetch. Fall
-    # back to live search and claim ONLY an exact code match;
-    # an invalid code matches nothing and stays not_found.
-    wanted = {code.upper(), "SKU-" + code.upper().removeprefix("SKU-"),
-              code.upper().removeprefix("SKU-")}
-    for query in (code, "SKU-" + code.upper().removeprefix("SKU-")):
-        for product in fetch_catalog(query):
-            if str(product.get("sku") or "").upper() in wanted:
-                return "found", product
-        if query.upper() in wanted and len(wanted) == 1:
-            break
     if status == 404:
         return "not_found", None
     return "unavailable", None
 
 
-def fetch_catalog(query=""):
+def fetch_catalog(query="", limit=200):
     """Live name search. Returns normalised products ([] on failure)."""
     override = (os.getenv("TAWZOON_PRODUCT_CATALOG_URL") or "").strip()
     if override:
         status, payload = _get_json(override)
     else:
-        url = PRODUCT_API + "?search=" + quote(query or "") + "&page=1&limit=200"
+        url = PRODUCT_API + "?search=" + quote(query or "") + "&page=1&limit=" + str(int(limit))
         status, payload = _get_json(url)
     if status != 200:
         return []
@@ -394,7 +397,7 @@ def _visual_once(image_bytes, mime):
     data_uri = "data:%s;base64,%s" % (mime, base64.b64encode(image_bytes).decode())
     try:
         response = requests.post(
-            VISUAL_SEARCH_API, timeout=25,
+            VISUAL_SEARCH_API, timeout=15,
             headers={"Content-Type": "application/json",
                      "User-Agent": "TawZoon-Bot/1.0"},
             json={"imageBase64": data_uri, "mimeType": mime})
@@ -425,6 +428,8 @@ _IMG_FEATURE_CACHE = {}
 
 def _jpeg_bytes(im, quality=90):
     import io
+    if max(im.size) > 1024:  # visual API resizes anyway; smaller=faster POST
+        im = im.copy(); im.thumbnail((1024, 1024))
     buf = io.BytesIO()
     im.save(buf, "JPEG", quality=quality)
     return buf.getvalue()
@@ -506,77 +511,124 @@ def _image_variants(image_bytes, mime):
 
 
 def _feature(im, size=44):
-    """Downscaled RGB pixels + per-channel mean/std for MSE/corr."""
+    """Downscaled RGB bytes per channel + sums for fast MSE/corr.
+
+    Bytes + sum(map(mul)) dot products run in C; the old float
+    lists made every verify pass seconds of Python loops over
+    ~270 images x 13 crops. Same 44x44 pixels, same maths.
+    """
     px = list(im.resize((size, size)).getdata())
-    channels = [[p[c] / 255.0 for p in px] for c in range(3)]
+    channels = [bytes(p[c] for p in px) for c in range(3)]
     stats = []
     for ch in channels:
-        mean = sum(ch) / len(ch)
-        var = sum((v - mean) ** 2 for v in ch) / len(ch)
-        stats.append((mean, var ** 0.5 or 1e-9))
+        n = len(ch)
+        total = sum(ch)
+        sq = sum(map(int.__mul__, ch, ch))
+        mean = total / n / 255.0
+        var = max(sq / n / 65025.0 - mean * mean, 0.0)
+        stats.append((mean, var ** 0.5 or 1e-9, total, sq))
     return channels, stats
 
 
 def _feature_similarity(feat_a, feat_b):
     """(mse, mean per-channel correlation)."""
+    from operator import mul
     mse_total, corrs = 0.0, []
     for c in range(3):
         a, b = feat_a[0][c], feat_b[0][c]
-        ma, sa = feat_a[1][c]
-        mb, sb = feat_b[1][c]
-        mse = cov = 0.0
-        for x, y in zip(a, b):
-            d = x - y
-            mse += d * d
-            cov += (x - ma) * (y - mb)
-        mse_total += mse / len(a)
-        corrs.append(cov / len(a) / (sa * sb))
+        n = len(a)
+        dot = sum(map(mul, a, b))
+        _ma, sa, ta, sqa = feat_a[1][c]
+        _mb, sb, tb, sqb = feat_b[1][c]
+        mse_total += (sqa + sqb - 2 * dot) / n / 65025.0
+        cov = (dot - ta * tb / n) / n / 65025.0
+        corrs.append(cov / (sa * sb))
     return mse_total / 3.0, sum(corrs) / 3.0
 
+
+_IMG_LOCKS = {}
+_IMG_LOCKS_GUARD = threading.Lock()
 
 def _candidate_image_feature(url):
     if url in _IMG_FEATURE_CACHE:
         return _IMG_FEATURE_CACHE[url]
-    feat = None
-    try:
-        import io
-        from PIL import Image
-        full = url if url.startswith("http") else TAWZOON_SITE.rstrip("/") + url
-        r = requests.get(full, timeout=6,
-                         headers={"User-Agent": "TawZoon-Bot/1.0"})
-        if r.status_code == 200 and r.content:
-            feat = _feature(Image.open(io.BytesIO(r.content)).convert("RGB"))
-    except Exception:
+    # Warm thread + live scan used to download the same cold
+    # image twice in parallel; per-URL lock makes one download.
+    with _IMG_LOCKS_GUARD:
+        lock = _IMG_LOCKS.setdefault(url, threading.Lock())
+    with lock:
+        if url in _IMG_FEATURE_CACHE:
+            return _IMG_FEATURE_CACHE[url]
         feat = None
-    if len(_IMG_FEATURE_CACHE) > 600:
-        _IMG_FEATURE_CACHE.clear()
-    _IMG_FEATURE_CACHE[url] = feat
-    return feat
+        try:
+            import io
+            from PIL import Image
+            full = url if url.startswith("http") else TAWZOON_SITE.rstrip("/") + url
+            r = requests.get(full, timeout=3.5,
+                             headers={"User-Agent": "TawZoon-Bot/1.0"})
+            if r.status_code == 200 and r.content:
+                feat = _feature(Image.open(io.BytesIO(r.content)).convert("RGB"))
+        except Exception:
+            feat = None
+        if len(_IMG_FEATURE_CACHE) > 4000:
+            _IMG_FEATURE_CACHE.clear()
+        _IMG_FEATURE_CACHE[url] = feat
+        return feat
+
+
+def fetch_all_catalog():
+    """Whole live catalog in ONE GET (374 models, limit=500),
+    cached 120s by _get_json. Replaces 6 category searches +
+    per-SKU detail GETs (detail endpoint 404s by code anyway)."""
+    status, payload = _get_json(
+        PRODUCT_API + "?search=&page=1&limit=500")
+    if status != 200:
+        return []
+    products = [normalise_product(p) for p in _product_list(payload)]
+    return [p for p in products if p and p.get("sku")]
+
+
+_WARM_STATE = {"at": 0.0, "running": False}
+
+
+def warm_catalog_async():
+    """Background: pre-download catalog image features (first 2
+    images/product) so picture search is local pixel matching,
+    not 270 cold downloads. Once per 30 min, never blocks."""
+    import threading
+    now = time.time()
+    if _WARM_STATE["running"] or now - _WARM_STATE["at"] < 1800:
+        return
+    _WARM_STATE["running"] = True
+    _WARM_STATE["at"] = now
+    def _warm():
+        try:
+            urls = []
+            for prod in fetch_all_catalog():
+                urls.extend((prod.get("images") or [])[:2])
+            todo = [u for u in dict.fromkeys(urls)
+                    if u not in _IMG_FEATURE_CACHE]
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=48) as ex:
+                list(ex.map(_candidate_image_feature, todo))
+            print(f"Catalog image warm done: {len(todo)} images",
+                  flush=True)
+        except Exception as exc:
+            print(f"Catalog image warm failed: {exc}", flush=True)
+        finally:
+            _WARM_STATE["running"] = False
+    threading.Thread(target=_warm, daemon=True).start()
 
 
 def _catalog_candidates(keywords, visual_skus):
-    """Candidate products (with images) from visual-API SKUs and
-    keyword catalog search, so the true product is in the set even
-    when the visual API scored it low or tied it with others."""
+    """Candidate products (with images): visual-API SKUs (exact,
+    from the one all-catalog GET) + keyword matches filtered
+    locally. No per-SKU detail GETs, no per-term searches."""
+    catalog = fetch_all_catalog()
     by_sku = {}
-    # Independent detail/catalog GETs in parallel (order preserved
-    # by map): sequential fetches added seconds before pixel
-    # verification could even start. Same URLs, same claim rules.
-    from concurrent.futures import ThreadPoolExecutor
-    def _detail(sku):
-        return _get_json(PRODUCT_API + "/" + quote(sku))
-    if visual_skus:
-        with ThreadPoolExecutor(max_workers=min(12, len(visual_skus))) as ex:
-            details = list(ex.map(_detail, visual_skus))
-    else:
-        details = []
-    for status, payload in details:
-        if status == 200 and isinstance(payload, dict):
-            p = normalise_product(payload)
-            if p and p.get("sku"):
-                by_sku[p["sku"].upper()] = p
+    wanted = {str(sku).upper() for sku in (visual_skus or [])}
     terms = []
-    for kw in keywords:
+    for kw in keywords or []:
         for word in re.findall(r"[a-z]{4,}", str(kw).lower()):
             if word not in terms and word not in ("winter", "premium",
                                                   "stylish", "mens", "men"):
@@ -584,15 +636,25 @@ def _catalog_candidates(keywords, visual_skus):
     _cat = ("hoodie", "shirt", "pant", "jacket", "panjabi", "saree",
             "shoes", "sneakers", "watch", "bag", "tshirt", "trouser")
     terms.sort(key=lambda w: _cat.index(w) if w in _cat else 99)
-    if terms:
+    terms = terms[:3]
+    for prod in catalog:
+        sku = prod["sku"].upper()
+        if sku in wanted:
+            by_sku[sku] = prod
+        elif terms:
+            hay = normalize(prod.get("name")) + " " + \
+                normalize(prod.get("name_bn")) + " " + \
+                normalize(prod.get("category"))
+            if any(t in hay for t in terms):
+                by_sku.setdefault(sku, prod)
+    if not catalog and terms:
+        # All-catalog GET failed: old per-term search fallback.
+        from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=min(3, len(terms))) as ex:
-            catalogs = list(ex.map(fetch_catalog, terms[:3]))
-    else:
-        catalogs = []
-    for catalog in catalogs:
-        for p in catalog:
-            if p.get("sku"):
-                by_sku.setdefault(p["sku"].upper(), p)
+            for found in ex.map(fetch_catalog, terms):
+                for prod in found:
+                    if prod.get("sku"):
+                        by_sku.setdefault(prod["sku"].upper(), prod)
     return list(by_sku.values())[:130]
 
 
@@ -616,17 +678,23 @@ def _verify_by_catalog_images(im, candidates, priority_skus=()):
     """Best per-SKU pixel match of screenshot crops vs catalog
     images. Returns [(mse, corr, product), ...] sorted best first."""
     crop_feats = _crop_feats(im)
+    # Interleave by image index: every product's 1st photo is
+    # checked before any 2nd, so the cap never drops whole
+    # products. Priority (visual-matched) SKUs keep 8 images.
     jobs = []
-    for p in candidates:
-        # All images for visual-matched SKUs (the exact colour
-        # photo is often image 4+); first 4 for catalog candidates.
-        limit = 8 if p["sku"].upper() in priority_skus else 4
-        for url in (p.get("images") or [])[:limit]:
-            jobs.append((p, url))
-    jobs = jobs[:270]
+    for idx in range(8):
+        for p in candidates:
+            limit = 8 if p["sku"].upper() in priority_skus else 4
+            images = p.get("images") or []
+            if idx < limit and idx < len(images):
+                jobs.append((p, images[idx]))
+    jobs = jobs[:750]
     from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=32) as ex:
-        feats = list(ex.map(lambda j: _candidate_image_feature(j[1]), jobs))
+    _uniq_urls = list(dict.fromkeys(u for _p, u in jobs))
+    with ThreadPoolExecutor(max_workers=64) as ex:
+        _by_url = dict(zip(_uniq_urls,
+                           ex.map(_candidate_image_feature, _uniq_urls)))
+    feats = [_by_url[u] for _p, u in jobs]
     best = {}
     _sim_memo = {}
     for (p, _url), feat in zip(jobs, feats):
@@ -703,6 +771,15 @@ def visual_search_live(image_bytes, image_mime="image/jpeg"):
         if mse <= 0.012 and corr >= 0.88 and margin \
                 and (not require_signal or vexact or vscore >= 60
                      or keywords):
+            if top.get("price") not in (None, "") and top.get("sku"):
+                # Candidate came from the live catalog seconds ago
+                # (cached <=120s): price/stock are current. The
+                # detail endpoint 404s by code and its search
+                # fallback only re-fetched this same record.
+                detail = dict(top)
+                detail["match_score"] = vscore
+                detail["is_exact_match"] = True
+                return detail
             status, detail = fetch_product_detail(top["sku"])
             if status == "found" and detail and detail.get("sku") \
                     and detail["sku"].upper() == top["sku"].upper():
@@ -762,26 +839,65 @@ def visual_search_live(image_bytes, image_mime="image/jpeg"):
                 return detail
         return None
 
-    import time as _time
-    _deadline = _time.time() + 45
-    empty_ok = 0
-    for variant in variants:
-        if results and _time.time() > _deadline:
-            break
-        absorb(_visual_once(variant[0], variant[1]))
-        detail = verified_claim()
-        if detail:
-            return "found", detail, keywords
-        if results[-1][0] == "ok" and not keywords and not visual_best:
-            empty_ok += 1
-            if empty_ok >= 2:
-                break  # API has nothing; category scan decides
-        if results[-1][0] == "ok" and (keywords or visual_best) \
-                and variant is not variants[0]:
-            break
-    detail = category_scan_claim()
+    # Speed (20 Dec, Sha Ali: picture search very slow): the
+    # site visual API takes 13-25s+ per call and timed out at
+    # 25s repeatedly, and variants ran sequentially (up to
+    # ~75s). Deterministic full-catalog pixel scan first —
+    # one catalog GET + local matching, warm-cached images —
+    # same strict claim thresholds as the old category scan.
+    # Only if that finds nothing, ONE visual-API variant runs
+    # (15s cap) for keyword/visual-score claims.
+    warm_catalog_async()
+    # Speed 20 Dec: ONE visual-API call runs in parallel with
+    # the local full-catalog scan (was sequential after it:
+    # scan time + up to 15s API). Scan claim returns without
+    # waiting for the API; API result is already in flight
+    # when the scan finds nothing. Same claim thresholds.
+    from concurrent.futures import ThreadPoolExecutor as _TPE2
+    _vex = _TPE2(max_workers=1)
+    _vfr = _vex.submit(_visual_once, variants[0][0], variants[0][1])
+    full_scan_done = False
+    if im is not None:
+        try:
+            all_candidates = fetch_all_catalog()
+        except Exception:
+            all_candidates = []
+        if len(all_candidates) >= 50:
+            full_scan_done = True
+            try:
+                ranked_img = _verify_by_catalog_images(
+                    im, all_candidates, set())
+                detail = _claim_from_ranked(ranked_img,
+                                             require_signal=False)
+            except Exception as exc:
+                print(f"Full catalog scan failed: {exc}", flush=True)
+                detail = None
+            if detail:
+                print("Full catalog scan claimed", flush=True)
+                _vex.shutdown(wait=False)
+                return "found", detail, keywords
+    try:
+        absorb(_vfr.result(timeout=20))
+    except Exception:
+        absorb(("unavailable", [], []))
+    _vex.shutdown(wait=False)
+    detail = verified_claim()
     if detail:
         return "found", detail, keywords
+    if not full_scan_done:
+        # Catalog GET failed / tiny catalog: old category scan
+        # and extra variants are the fallback path.
+        detail = category_scan_claim()
+        if detail:
+            return "found", detail, keywords
+        if results[-1][0] != "ok" or (not keywords and not visual_best):
+            for variant in variants[1:]:
+                absorb(_visual_once(variant[0], variant[1]))
+                detail = verified_claim()
+                if detail:
+                    return "found", detail, keywords
+                if results[-1][0] == "ok" and (keywords or visual_best):
+                    break
     any_ok = any(st == "ok" for st, _m, _k in results)
     strong = {s: v for s, v in visual_best.items() if v[1] or v[0] >= 85}
     if strong:
@@ -790,6 +906,11 @@ def visual_search_live(image_bytes, image_mime="image/jpeg"):
         score, exact, top = ranked[0]
         tied = [r for r in ranked[1:] if not exact and r[0] >= score - 4]
         if not tied:
+            if top.get("price") not in (None, "") and top.get("sku"):
+                detail = dict(top)
+                detail["match_score"] = score
+                detail["is_exact_match"] = exact
+                return "found", detail, keywords
             status, detail = fetch_product_detail(top["sku"])
             if status == "found" and detail and detail.get("sku") \
                     and detail["sku"].upper() == top["sku"].upper():
@@ -798,7 +919,7 @@ def visual_search_live(image_bytes, image_mime="image/jpeg"):
                 return "found", detail, keywords
         print(f"Visual ambiguous {[(r[2]['sku'], r[0]) for r in ranked]}",
               flush=True)
-    return ("not_found" if any_ok else "unavailable"), None, keywords
+    return ("not_found" if (any_ok or full_scan_done) else "unavailable"), None, keywords
 
 
 def format_product_reply(product):
